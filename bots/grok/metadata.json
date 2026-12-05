@@ -1,0 +1,9 @@
+{
+  "id": "grok",
+  "name": "Grok 测试算法",
+  "modelId": null,
+  "source": "builtin-test",
+  "promptVersion": null,
+  "validated": true,
+  "note": "Deterministic local test algorithm; no real model was called."
+}
