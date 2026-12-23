@@ -120,17 +120,7 @@ async function main(): Promise<void> {
     computeLeaderboard(allOfficial, {
       id: 'all-official',
       label: '全部官方赛报 · 330 场',
-      description: '合并 280 场七模型综合评测与 50 场 Gemini 专项评测，使用 Pairwise Elo 跨组合统一排名。',
-    }),
-    computeLeaderboard(ranking280, {
-      id: 'ranking-280',
-      label: '七模型综合赛 · 280 场',
-      description: '2026-12-17 标准模式，7 模型任选 4 车共 35 组对手 × 2 种子 × 4 出生位轮换。',
-    }),
-    computeLeaderboard(gemini50, {
-      id: 'gemini-50',
-      label: 'Gemini 专项赛 · 50 场',
-      description: '2026-12-22 标准模式，GPT / Gemini / GLM / MiniMax 连续 50 种子轮换出生位。',
+      description: '基于 330 场归档官方评测（标准模式），使用动态天梯分 (Elo) 跨对手组合统一计算 8 个模型的综合实力与六维画像。',
     }),
   ];
 

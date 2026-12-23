@@ -112,12 +112,12 @@ export class LeaderboardView {
     this.container.innerHTML = `
       <section class="panel lb-header">
         <div class="lb-title-group">
-          <h2>AI 模型 Elo 天梯与能力画像</h2>
+          <h2>AI 模型天梯与能力画像</h2>
           <p>${dataset.description}</p>
         </div>
-        <div class="seg-group lb-dataset-seg" id="lb-dataset-seg">
+        ${this.datasets.length > 1 ? `<div class="seg-group lb-dataset-seg" id="lb-dataset-seg">
           ${this.datasets.map((d) => `<button type="button" data-dataset="${d.id}" class="seg-btn ${d.id === dataset.id ? 'active' : ''}">${d.label}</button>`).join('')}
-        </div>
+        </div>` : `<span class="count-pill mono">${dataset.label}</span>`}
       </section>
 
       <div class="lb-grid">
