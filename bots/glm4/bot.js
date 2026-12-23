@@ -8,23 +8,31 @@
   //  1. Exact physics. Bullet motion (walls inflated by the bullet radius, square corners, map bounds, several
   //     bounces per tick) and tank occupancy (walls, bounds, other tanks) are replicated from the engine rules,
   //     so predicted bullet positions match the engine tick by tick.
-  //  2. Receding horizon. Every tick all bullets that can reach the tank within the horizon are traced, the
-  //     barrels of loaded enemies are traced as phantom bullets (as hard threats at close range), and about two
-  //     dozen candidate manoeuvres are rolled out. Bullet clearance is a hard constraint; among safe manoeuvres
-  //     the one with the best purpose score wins: distance from bullet lines first, then pointing the barrel at a
-  //     firing solution, progress toward the preferred range, smooth heading.
-  //  3. Preferred range about 105 units (about ten ticks of bullet flight: long enough to dodge, close enough to
-  //     hit), widened while the target is charging. Closer than 120 units a loaded enemy barrel is treated like a
-  //     bullet already in the air.
-  //  4. Firing uses several target-motion hypotheses (continue, reverse, stop, turn left, turn right) weighted by
-  //     how the target answered earlier shots, and fires when the hit probability of the actual barrel direction
-  //     exceeds a threshold that relaxes while the gun stays idle. Ricochet solutions are used when there is no
-  //     line of sight; a shot is skipped when its bullet would return onto the tank's own planned path.
-  //  5. Navigation runs A* on a clearance grid with string-pulled waypoints to hold the preferred range, regain
-  //     line of sight or leave a corner.
-  //  6. The file keeps per-match memory but rebuilds it lazily, so Worker restarts, missed ticks and match resets
+  //  2. Trajectory search. Each tick a family of manoeuvres is rolled out for a 24 tick horizon: arcs and
+  //     straight runs in either gear, wide half-rate arcs, the remainder of last tick's plan, and (when every
+  //     plain manoeuvre is grazed) braking, standing starts, mid-course reversals and a beam search over fine
+  //     action sequences. A predicted hit is always expensive wherever it falls in the horizon; near misses
+  //     less so. Loaded enemy barrels count as potential bullets, weighted by how far away the enemy is.
+  //  3. Sweep map. Bullets never expire and ricochets settle into loops, so every bullet is also traced 72 ticks
+  //     beyond the horizon and the traffic of those ticks is accumulated on a 20 pixel grid around the tank.
+  //     A manoeuvre whose end position is about to be swept costs extra: the tank does not park on a line.
+  //  4. Purpose among the safe manoeuvres, in a fixed order of priority. Nothing ordinary outweighs a
+  //     predicted hit: the aim, navigation, zone and drift terms are bounded as a whole. Inside the ring of a
+  //     loaded enemy that can reach us within about two seconds the push outward grows separately and crowds
+  //     out aiming, because a shot from there cannot be dodged. Match statistics show that whatever the
+  //     firing logic roughly one shot in nine hits somewhere in the end, so the gun fires as often as it is
+  //     loaded and pointed at a firing solution.
+  //  5. Firing uses several target-motion hypotheses (continue, reverse, stop, turn left, turn right) weighted by
+  //     how the target answered earlier shots; ricochet solutions are used without line of sight. A shot is
+  //     skipped when its bullet would come back at the tank. The threshold is low and sinks while the loaded
+  //     gun stays idle.
+  //  6. Both rulesets. In the strategy ruleset the control zone is held while no enemy can dispute it soon,
+  //     otherwise it is covered from a standoff; a damaged tank fetches a repair pack it can reach first,
+  //     because health ranks above damage. Control points rank after health and damage, so they are pursued
+  //     mainly late in an even match. Without the strategy block in the observation none of this is active.
+  //  7. The file keeps per-match memory but rebuilds it lazily, so Worker restarts, missed ticks and match resets
   //     are handled. Decision latency (0 tick in batch runs, 1 tick on the live page) is measured from the
-  //     observed state and folded into both dodging and aiming.
+  //     observed state and folded into both dodging and aiming. Hot loops use preallocated buffers.
 
   var PI = Math.PI, TAU = PI * 2;
   var STEP = PI * 1.6 / 30;          // maximum turn per tick
@@ -40,47 +48,49 @@
   var MAX_TICKS = 2700;
 
   var CFG = {
-    H: 28,             // threat and rollout horizon in ticks
-    SAFE: 6,           // clearance beyond the hit radius required from real bullets
-    W_HARD: 60,        // penalty per unit below SAFE
-    W_SAFE: 0.03,      // reward per unit of clearance
-    W_PH: 2.5,         // phantom-bullet penalty weight
-    PH_R: 30,          // phantom clearance beyond the hit radius that still counts
-    W_AIM: 14,        // value of pointing the barrel at a firing solution while the gun is ready     // barrel alignment weight while attacking
-  // barrel alignment weight while evading
-    W_GOAL: 6,         // progress toward the navigation goal
-    W_LAT: 3,          // lateral motion while evading
-    W_JIT: 2.5,        // lateral direction jinking when an enemy barrel is on us
-    W_RANGE: 0.06,     // penalty per unit outside the preferred range band
-    W_BLOCK: 0.6,      // penalty per blocked move tick in a rollout
-    W_WALL: 0.5,       // penalty for hugging walls
-    W_HYST: 1.0,       // bonus for repeating the previous manoeuvre
-    W_HYST_TH: 4,       // same while a bullet passes close by
-    W_SAFE_TH: 0.6,    // clearance reward while a bullet passes close by
-    W_FAR: 8,          // penalty weight for safety violations more than NEAR ticks away (planning can still remove them)
-    NEAR: 10,          // ticks that count as the near term for bullet safety
-    ST_MIN: 0.42,      // sine of the narrowest evasive stance angle (about 25 degrees)
-    ST_MAX: 0.87,      // sine of the widest evasive stance angle (about 60 degrees)
-      THREAT_R: 31,       // a real bullet passing this close (beyond the hit radius) counts as a threat
-    R_PREF: 105,       // preferred fighting distance: about 10 ticks of bullet flight, enough to dodge, close enough to hit
-    R_PRESS: 90,       // preferred distance when ahead on health
-    R_KITE: 150,       // preferred distance while the target is closing in on us
-    KITE_V: 0.8,      // closing speed (units per tick) that counts as an approach
-    CLOSE_R: 120,      // inside this range a loaded enemy barrel is treated like a real bullet
-    P_TH: 0.5,         // weighted hit probability needed to fire
-    P_TH_BANK: 0.55,   // same for ricochet shots
-    P_TH_IDLE: 0.4,    // fraction of the base threshold once the gun has stayed idle this long (in ticks / 100)
+    H: 24,             // planning horizon in ticks
+    R_HIT: 14,         // risk of a predicted hit; it falls only slowly with the time left to avoid it
+    GRAZE: 10,         // clearance below which a passing bullet counts as a near miss
+    W_GRAZE: 0.06,     // weight of a near miss
+    W_AIM: 6.0,        // value of pointing the barrel at a firing solution while the gun is ready
+    AIM_EXP_OFF: 2,    // aiming weighs least while a bullet could reach us within this many ticks
+    AIM_EXP_SPAN: 8,   // ... and recovers over this many ticks
+    AIM_EXP_MIN: 0.7,  // ... up from this fraction
+    AIM_NOW: 0.8,      // extra value when the barrel is on the solution exactly as the gun is ready
+    NAV_APPROACH: 1.7, // set out toward the target when farther than this many standoffs
+    W_PROG: 0.02,      // progress toward a navigation goal, per unit
+    W_MOVE: 0.006,     // distance travelled over the horizon (capped)
+    W_BLOCK: 0.08,     // per blocked move tick
+    SO_DUEL: 150,      // preferred distance to the target with a single enemy
+    SO_FFA: 185,       // preferred distance to the target with several enemies
+    SO_OPEN: 140,      // preferred distance while the target is reloading or facing away
+    SO_SAFE: 225,      // preferred distance when fragile or under fire from the side
+    PURPOSE_CAP: 4.5,  // bound of the ordinary purpose terms: no predicted hit is ever traded for them
+    RING_CAP: 12,      // bound of the push out of the rings of loaded enemies that have us in reach
+    OUT_CAP: 2,        // bound of the drift back toward enemies standing beyond their rings
+    EXPOSE_T: 20,      // an enemy is "exposed" when it can put a bullet into us within this many ticks
+    RING_HP1: 1.15,    // wider rings while on the last health point
+    R_EXP: 175,        // ring radius around an exposed enemy
+    R_LOS: 150,        // ring radius around a loaded enemy in sight that first has to turn toward us
+    R_HIDDEN: 95,      // ring radius around any other enemy
+    W_DIST_EXP: 12,    // strength of the ring of an exposed enemy
+    W_DIST_LOS: 4,     // strength of the ring of any other enemy
+    OUT_EXP: 1,        // drift back from beyond a ring, relative to its radius
+    OUT_LOS: 0.5,      // ... around enemies that cannot fire at us soon
+    TAIL: 72,          // bullets are traced this many ticks beyond the planning horizon (loop periods are 64 to 96)
+    TAIL_MAX: 6,       // bound of the cost of ending on a line that bullets will sweep after the horizon
+    P_TH: 0.3,         // weighted hit probability needed to fire as soon as the gun is loaded
+    P_TH_BANK: 0.3,    // same for ricochet shots
+    P_TH_IDLE: 0.08,   // fraction of the threshold dropped per tick the loaded gun stays idle
+    P_TH_MIN: 0.25,    // lowest fraction of the threshold reached that way
+    W_REVERSAL: 0.1,   // cost of reversing the turn direction against last tick
     HIT_MARGIN: 2,     // slack inside the hit radius when matching hypotheses
     SELF_R: 8,         // extra clearance for bullets that come back at the tank
-    LEAVE_EXP: 21,     // exposure below which the attack stance is left (turning off the line needs ~11 ticks, plus margin)
-    ENTER_RELOAD: 10.7, // turn in only while the target needs at least this many ticks before it can fire again
-    LEAVE_RELOAD: 3.5, // leave the attack stance once the target can fire this soon
-    FORCE_EXP: 14,     // minimum exposure to attack when breaking a standoff
-    PATIENCE: 50,      // ticks without enemy fire before we take the initiative
-    JIT_PERIOD: 5,     // period of the lateral jink, in ticks
     AIMED: 0.6,        // a barrel within this angle of our bearing counts as aimed (it may be leading us)
-    COMMIT: 20,        // bonus for following the navigation path once oscillating in place was detected
-    W_STANCE: 3        // hull alignment with the angled evasive stance
+    ZONE_HOLD: 0.6,    // value of ending a trajectory inside the control zone
+    EMERG_C: 4,        // below this clearance of the best manoeuvre an escape search runs
+    EMERG_B: 14,       // nodes kept per depth of the escape search
+    EMERG_SPREAD: 6    // nodes with less clearance than the best node minus this are dropped
   };
 
   var ABS = Math.abs, SQ = Math.sqrt, COS = Math.cos, SIN = Math.sin, AT2 = Math.atan2;
@@ -309,8 +319,6 @@
   var TINFO = new Float64Array(MAXT * 8);      // kind, weight, vx, vy, ticks
   var NEARC = new Int32Array(HMAX + 2);
   var NEARI = new Int32Array((HMAX + 2) * 64);
-  var DISC = new Float64Array(HMAX + 2);
-  (function () { for (var k = 0; k <= HMAX; k++) DISC[k] = k <= 4 ? 1 : k <= 9 ? 0.8 : k <= 16 ? 0.45 : k <= 28 ? 0.15 : 0; })();
 
   function trace(x, y, vx, vy, maxTicks, slot, mx, my) {
     var m = MAP, n = m.n, ex = m.ex, ey = m.ey, ew = m.ew, eh = m.eh, cols = m.cols;
@@ -386,7 +394,6 @@
   // ------------------------------------------------------------------------------------------------
   var MEM = null;
 
-  var PWPS = new Float64Array(128), PNW = 0;
 
   function resetMemory(tick, x, y, a, hp) {
     MEM = {
@@ -395,11 +402,9 @@
       foes: {}, live: [], maxBullet: 0, sawBullets: false,
       target: null, path: null, pathTick: -1000, goalKey: '', wps: new Float64Array(128), nw: 0,
       stuck: 0, unstickUntil: -1,
-      lastAct: null, lastFire: -1000, lastFoeFire: -1000,
-      stance: 0, stanceTick: -100, aimedId: null, shot: null,
-    ring: new Float64Array(32), commitUntil: -1, lastCommit: -100, tick0: tick
+      lastAct: null, plan: null, lastFire: -1000, lastFoeFire: -1000,
+      aimedId: null, shot: null, zx: null, zy: 0
     };
-    for (var i = 0; i < 16; i++) { MEM.ring[i * 2] = x; MEM.ring[i * 2 + 1] = y; }
   }
 
   function foeFire(id, tick) {
@@ -518,6 +523,7 @@
       var dx = f.x - MEM.x, dy = f.y - MEM.y;
       var sc = dx * dx + dy * dy + 3600 * (num(f.hp, 3) - 1);
       if (!segClear(MEM.x, MEM.y, f.x, f.y, BR)) sc += 9000;
+      if (MEM.zx !== null && SQ((f.x - MEM.zx) * (f.x - MEM.zx) + (f.y - MEM.zy) * (f.y - MEM.zy)) < 150 * 150) sc -= 5000;
       if (MEM.target === f) sc -= 2500;
       if (MEM.aimedId === f.id) sc -= 6000;
       if (sc < bs) { bs = sc; best = f; }
@@ -530,7 +536,8 @@
   // Rollouts
   // ------------------------------------------------------------------------------------------------
   var RX = new Float64Array(HMAX + 4), RY = new Float64Array(HMAX + 4), RA = new Float64Array(HMAX + 4);
-  var RM = { minC: 0, farPen: 0, ph: 0, blocked: 0, wall: 0, a1: 0, aK: 0, xK: 0, yK: 0, xE: 0, yE: 0 };
+  var URG = new Float64Array(HMAX + 4);                // weight of an event by the ticks left to avoid it
+  var TR = { moved: 0, blocked: 0 };
 
   function freeAt(x, y, k) {
     if (!circleFree(x, y, RAD)) return false;
@@ -543,57 +550,81 @@
     return true;
   }
 
-  // Rolls the tank out for `total` ticks: an optional pending action first, then the candidate's first action,
-  // then a continuation that turns toward c.h (or keeps repeating the first action when c.h === null).
-  function rollout(x, y, a, pre, c, total) {
-    var minC = 1e9, farPen = 0, ph = 0, blocked = 0, wall = 0, k, i, wi = 0;
-    var cost = MAP.cost, cols = MAP.cols, near = CFG.NEAR, safe = CFG.SAFE;
+  var SX = 0, SY = 0, SA = 0;                          // start pose of the current search
+
+  // Rolls a trajectory forward and stores the pose of every tick in RX/RY/RA. It turns toward `face` at `rate`
+  // (a fraction of the maximum turn) while moving with `gear` (+1 forward, -1 backward, 0 stop); from its tick
+  // `ch` on it turns toward `exit` at full rate and moves with `next`. An optional pending action (decision
+  // latency) runs first as step 1.
+  function simulate(spec, pre, total) {
+    var x = SX, y = SY, a = SA, error = wrap(spec.face - a), k, gear, rate, nx, ny, ai;
+    var kc = (pre ? 2 : 1) + spec.ch, blocked = 0, acts = spec.acts && spec.acts.length ? spec.acts : null;
     RX[0] = x; RY[0] = y; RA[0] = a;
-    var firstK = pre ? 2 : 1;
     for (k = 1; k <= total; k++) {
-      var mv, td, ta;
-      if (k < firstK) { mv = pre.mv; td = pre.td; ta = pre.ta; }
-      else if (k === firstK || c.h === null) { mv = c.mv; td = c.td; ta = c.ta; }
-      else {
-        var hd = c.h;
-        if (c.path && wi < PNW) {
-          // navigation: head for the current waypoint and move on to the next one once it is reached
-          var wx = PWPS[wi * 2], wy = PWPS[wi * 2 + 1], ax = wx - x, ay = wy - y;
-          if (ax * ax + ay * ay < 144) { wi++; if (wi < PNW) { wx = PWPS[wi * 2]; wy = PWPS[wi * 2 + 1]; } }
-          hd = wi < PNW ? AT2(wy - y, wx - x) + (c.mv < 0 ? PI : 0) : c.h;
-        }
-        var d = wrap(hd - a);
-        if (ABS(d) < 1e-9) { td = 0; ta = 0; } else { td = d > 0 ? 1 : -1; ta = MN(1, ABS(d) / STEP); }
-        mv = c.mv;
+      if (pre && k === 1) { a = wrap(a + pre.td * STEP * pre.ta); gear = pre.mv; }
+      else if (acts) {                                   // explicit action list (an escape found by search)
+        ai = acts[MN(k - kc, acts.length - 1)];                  // the last action continues
+        a = wrap(a + ai[1] * STEP * ai[2]); gear = ai[0];
+      } else {
+        if (spec.ch && k === kc) error = wrap(spec.exit - a);
+        rate = spec.ch && k >= kc ? 1 : spec.rate;
+        gear = spec.ch && k >= kc ? spec.next : spec.gear;
+        var corr = clamp(error, -STEP * rate, STEP * rate);
+        error = wrap(error - corr); a = wrap(a + corr);
       }
-      if (td) a = wrap(a + td * STEP * ta);
-      if (mv) {
-        var nx = x + COS(a) * SPEED * mv, ny = y + SIN(a) * SPEED * mv;
+      if (gear) {
+        nx = x + COS(a) * SPEED * gear; ny = y + SIN(a) * SPEED * gear;
         if (freeAt(nx, ny, k)) { x = nx; y = ny; } else blocked++;
       }
       RX[k] = x; RY[k] = y; RA[k] = a;
-      var cnt = NEARC[k];
-      for (i = 0; i < cnt; i++) {
-        var idx = NEARI[k * 64 + i];
-        var cl = traceDist(idx, k, x, y) - HIT;
-        if (TINFO[idx * 8] === 0) {
-          // a bullet that arrives soon is a hard constraint; a distant one is a cost that planning can remove
-          if (k <= near) { if (cl < minC) minC = cl; }
-          else if (cl < safe) { var w = (total - k) / (total - near); farPen += (safe - cl) * w * w; }
-        } else if (cl < CFG.PH_R) ph += TINFO[idx * 8 + 1] * DISC[k] * (1 - cl / CFG.PH_R);
-      }
-      wall += cost[FL(y / CELL) * cols + FL(x / CELL)];
     }
-    RM.minC = minC; RM.farPen = farPen; RM.ph = ph; RM.blocked = blocked; RM.wall = wall;
-    RM.a1 = RA[firstK]; RM.aK = RA[MN(total, 7)]; RM.xK = RX[MN(total, 10)]; RM.yK = RY[MN(total, 10)]; RM.xE = RX[total]; RM.yE = RY[total];
+    TR.moved = SQ((x - SX) * (x - SX) + (y - SY) * (y - SY)); TR.blocked = blocked;
   }
 
-  function toward(from, to) {
-    var d = wrap(to - from);
-    if (ABS(d) < 1e-9) return { td: 0, ta: 0 };
-    return { td: d > 0 ? 1 : -1, ta: MN(1, ABS(d) / STEP) };
+  var EACTS = [];                                     // fine action set of the escape search: gear, turn, turn amount
+  (function () { for (var g = -1; g <= 1; g++) for (var td = -1; td <= 1; td++) for (var ta = 0; ta <= 1.001; ta += 0.5) { if (td === 0 && ta > 0) continue; EACTS.push([g, td, ta]); } })();
+  var TAILW = new Float64Array(96), RB = new Int32Array(MAXT), RBN = 0;
+  var EB_X = new Float64Array(4096), EB_Y = new Float64Array(4096), EB_A = new Float64Array(4096), EB_MC = new Float64Array(4096);
+  var EB_ACT = new Int32Array(4096), EB_PAR = new Int32Array(4096);
+  var EH_X = new Float64Array(32), EH_Y = new Float64Array(32), EH_A = new Float64Array(32), EH_MC = new Float64Array(32);
+  var EH_ACT = new Int32Array(32), EH_PAR = new Int32Array(32);
+  (function () { for (var k = 0; k < 96; k++) TAILW[k] = 1 / (1 + k / 12); })();
+  // Sweep map. Bullets outlive the planning horizon by far and ricochets settle into loops that come round
+  // every 64 to 96 ticks, so for every 20-pixel cell around the tank the bullet traffic of the ticks after the
+  // horizon is accumulated (the sooner, the heavier). A manoeuvre is then also judged by what its end
+  // position is about to be swept by if the tank stays there.
+  var SW = 20, SWCOLS = 48, SWROWS = 32, SWEEP = new Float32Array(SWCOLS * SWROWS);
+  function buildSweep(total) {
+    SWEEP.fill(0);
+    var i, idx, n, k, o, x, y, cx, cy, gx, gy, dx, dy, d2, w, g;
+    for (i = 0; i < RBN; i++) {
+      idx = RB[i]; n = TINFO[idx * 8 + 4]; if (n > 96) n = 96;
+      for (k = total + 1; k <= n; k++) {
+        o = idx * HMAX * 9 + k * 9;
+        x = (TBUF[o] + TBUF[o + 2]) * 0.5; y = (TBUF[o + 1] + TBUF[o + 3]) * 0.5;
+        dx = x - SX; dy = y - SY;
+        if (dx * dx + dy * dy > 190 * 190) continue;            // out of reach of every manoeuvre
+        w = TAILW[k - total - 1];
+        gx = FL(x / SW); gy = FL(y / SW);
+        for (cy = gy - 2; cy <= gy + 2; cy++) {
+          if (cy < 0 || cy >= SWROWS) continue;
+          for (cx = gx - 2; cx <= gx + 2; cx++) {
+            if (cx < 0 || cx >= SWCOLS) continue;
+            dx = (cx + 0.5) * SW - x; dy = (cy + 0.5) * SW - y; d2 = dx * dx + dy * dy;
+            if (d2 < 22 * 22) g = 1; else if (d2 < 40 * 40) g = 0.35; else continue;
+            SWEEP[cy * SWCOLS + cx] += g * w;
+          }
+        }
+      }
+    }
   }
-
+  function tailAt(x, y) {
+    var cx = FL(x / SW), cy = FL(y / SW);
+    if (cx < 0) cx = 0; else if (cx >= SWCOLS) cx = SWCOLS - 1;
+    if (cy < 0) cy = 0; else if (cy >= SWROWS) cy = SWROWS - 1;
+    var s = SWEEP[cy * SWCOLS + cx];
+    return CFG.TAIL_MAX * s / (s + 3);
+  }
   // ------------------------------------------------------------------------------------------------
   // Firing solutions
   // ------------------------------------------------------------------------------------------------
@@ -818,17 +849,20 @@
     return !segClear(x, y, mx, my, BR);
   }
 
-  // True when a bullet fired now would not come back onto the tank's planned path (plus a short stay at its
-  // end). Only the returning leg counts: a bullet starts 20 units from the tank and leaves from there.
+  // True when a bullet fired now is not likely to hit its own tank: it must not come back toward the
+  // firing spot within a few ticks (a wall right in front of the muzzle sends it straight back), and it must
+  // not cross the tank's planned path while that path lasts. Later returns are dodged like any other bullet.
   function shotSelfSafe(mx, my, ang, lat, total, ox, oy) {
-    var n = trace(mx, my, COS(ang) * BULLET_SPEED, SIN(ang) * BULLET_SPEED, 90, SLOT2, mx, my);
-    var lim = HIT + CFG.SELF_R, k, j, px, py, left = false;
+    var n = trace(mx, my, COS(ang) * BULLET_SPEED, SIN(ang) * BULLET_SPEED, 90, SLOT2, -1e9, -1e9);
+    var lim = HIT + CFG.SELF_R, k, j, px, py, d, dPrev = 0;
     for (k = 1; k <= n; k++) {
+      d = traceDist(SLOT2, k, ox, oy);
+      if (k >= 2 && k <= 16 && d < 46 && d < dPrev - 1e-6) return false;
+      dPrev = d;
       j = lat + k;
       if (j > total + 12) break;
-      if (!left) { if (traceDist(SLOT2, k, ox, oy) > 34) left = true; continue; }
       px = j <= total ? RX[j] : RX[total]; py = j <= total ? RY[j] : RY[total];
-      if (traceDist(SLOT2, k, px, py) < lim) return false;
+      if (k >= 2 && traceDist(SLOT2, k, px, py) < lim) return false;
     }
     return true;
   }
@@ -869,24 +903,6 @@
     if (best <= -8) return 1;
     if (best <= 12) return 0.55;
     return 0;
-  }
-
-  // Direction of motion of the earliest real threat that would pass near the tank if it stayed still.
-  var THREATENED = false;
-
-  function urgentThreat(H, sx, sy) {
-    THREATENED = false;
-    for (var k = 1; k <= H; k++) {
-      var c = NEARC[k];
-      for (var i = 0; i < c; i++) {
-        var idx = NEARI[k * 64 + i];
-        if (TINFO[idx * 8] !== 0) continue;
-        var cl = traceDist(idx, k, sx, sy) - HIT;
-        if (cl < CFG.THREAT_R) THREATENED = true;
-        if (cl < CFG.SAFE + 12) return AT2(TINFO[idx * 8 + 3], TINFO[idx * 8 + 2]);
-      }
-    }
-    return null;
   }
 
   // Ticks until the earliest bullet of any enemy could reach us, counting its reload and the turn it still needs
@@ -1011,16 +1027,19 @@
 
     // ---- threats: real bullets and phantom bullets along enemy barrels ----
     TN = 0;
-    for (k = 0; k <= H + 1; k++) NEARC[k] = 0;
+    for (k = 0; k <= H + CFG.TAIL + 1; k++) NEARC[k] = 0;
+    RBN = 0;
     var bullets = Array.isArray(obs.bullets) ? obs.bullets : [];
     for (i = 0; i < bullets.length && TN < SLOT2; i++) {
       var b = bullets[i];
       if (!b) continue;
       var bx = num(b.x, 0), by = num(b.y, 0), vx = num(b.vx, 0), vy = num(b.vy, 0);
       var ddx = bx - sx, ddy = by - sy;
-      if (ddx * ddx + ddy * ddy > (13 * H + 45) * (13 * H + 45)) continue;
+      if (ddx * ddx + ddy * ddy > (13 * H + 45 + CFG.TAIL * BSPD) * (13 * H + 45 + CFG.TAIL * BSPD)) continue;
       if (vx * vx + vy * vy < 1) continue;
-      addThreat(0, 1, bx, by, vx, vy, H, sx, sy);
+      // traced beyond the planning horizon: the end positions of the manoeuvres are checked against what follows
+      addThreat(0, 1, bx, by, vx, vy, H + CFG.TAIL, sx, sy);
+      RB[RBN++] = TN - 1;
     }
     var aimedId = null, aimedDist = 1e18;
     for (i = 0; i < live.length && TN < SLOT2; i++) {
@@ -1032,194 +1051,291 @@
       var pmx = fx + COS(fa) * MUZZLE, pmy = fy + SIN(fa) * MUZZLE;
       var sharp = phantomSharpness(pmx, pmy, fa, H, sx, sy);
       if (sharp > 0) {
-        // close by, a loaded gun pointed at us is as good as a bullet already in the air
-        var hard = fd < CFG.CLOSE_R * CFG.CLOSE_R;
-        addThreat(hard ? 0 : 1, sharp, pmx, pmy, COS(fa) * BULLET_SPEED, SIN(fa) * BULLET_SPEED, H, sx, sy);
+        addThreat(1, sharp, pmx, pmy, COS(fa) * BULLET_SPEED, SIN(fa) * BULLET_SPEED, H, sx, sy);
+        // the closer the enemy, the less time there is to leave its line: that sets the weight of its barrel
+        TINFO[(TN - 1) * 8 + 5] = fd < 100 * 100 ? 1.2 : fd < 160 * 160 ? 0.7 : fd < 250 * 250 ? 0.35 : 0.15;
         if (sharp >= 0.9 && fd < aimedDist) { aimedId = f.id; aimedDist = fd; }
       }
     }
     MEM.aimedId = aimedId;
+    // ---- strategy ruleset: control zone and repair packs (absent in the standard ruleset) ----
+    var strat = obs.strategy, selfId = obs.selfId === undefined || obs.selfId === null ? null : String(obs.selfId);
+    var zone = strat && strat.controlZone ? strat.controlZone : null;
+    var zr = num(zone && zone.radius, 0), hasZone = !!(zone && zr > 0);
+    var zx = hasZone ? num(zone.x, 0) : 0, zy = hasZone ? num(zone.y, 0) : 0;
+    var myScore = 0, topScore = 0;
+    if (hasZone && strat.controlScores) {
+      for (var sid in strat.controlScores) {
+        var sv = num(strat.controlScores[sid], 0);
+        if (sid === selfId) myScore = sv; else if (sv > topScore) topScore = sv;
+      }
+    }
+    MEM.zx = hasZone ? zx : null; MEM.zy = zy;          // target selection prefers foes that dispute the zone
+
     var tgt = pickTarget();
 
-    // ---- preferred range and firing threshold ----
-    var rp = CFG.R_PREF, pTh = CFG.P_TH, maxFoeHp = 0;
+    // ---- gun state and firing threshold ----
+    var pTh = CFG.P_TH, maxFoeHp = 0, timeLeft = MAX_TICKS - tick;
     for (i = 0; i < live.length; i++) if (live[i].hp > maxFoeHp) maxFoeHp = live[i].hp;
-    var dTx = tgt.x - sx, dTy = tgt.y - sy, dNow = SQ(dTx * dTx + dTy * dTy);
-    if (hp > maxFoeHp) rp = MN(rp, CFG.R_PRESS);                    // ahead on health: press
-    if (hp <= 1 && hp < maxFoeHp) rp = MX(rp, 140);                 // fragile and behind: keep away
-    // a target that is charging keeps the range it wants once it is close: back off early instead
-    if (-(tgt.avx * dTx + tgt.avy * dTy) / MX(1, dNow) > CFG.KITE_V) rp = MX(rp, CFG.R_KITE);
-    var timeLeft = MAX_TICKS - tick;
-    if (timeLeft < 450 && hp > maxFoeHp) { rp = MX(rp, 150); pTh += 0.1; }
-    else if (timeLeft < 450 && hp <= maxFoeHp) { pTh = MX(0.2, pTh - 0.12); }
+    // the gun is idle most of the time, so a mediocre shot costs little: the longer it has stayed idle, the
+    // lower the probability we insist on (stray bullets live forever, so the threshold never drops far)
+    var idleReady = MX(0, tick - MEM.lastFire - 18);             // ticks the loaded gun has stayed idle
+    pTh *= MX(CFG.P_TH_MIN, 1 - CFG.P_TH_IDLE * idleReady);
+    if (timeLeft < 450 && hp <= maxFoeHp) pTh = MX(0.2, pTh - 0.12);    // behind near the end: take chances
+    var dTx = tgt.x - sx, dTy = tgt.y - sy, dNow = SQ(dTx * dTx + dTy * dTy), dNow0 = dNow || 1;
 
     // ---- firing solution for the target ----
-    var usePre = lat === 1 && !!p1;
-    var aStart = usePre ? wrap(sa + p1.td * STEP * p1.ta) : sa;
-    var mzX = sx + COS(aStart) * MUZZLE, mzY = sy + SIN(aStart) * MUZZLE;
-    solveFire(tgt, mzX, mzY, lat, dNow);
-    var aimAng = SOL.P > 0 ? SOL.ang : AT2(dTy, dTx);
-    var solQ = SOL.P * reliability(SOL.t);
-    // the gun is idle most of the time, so a mediocre shot costs almost nothing: the longer it has stayed idle,
-    // the lower the probability we insist on
-    pTh *= 1 - CFG.P_TH_IDLE * clamp((tick - MEM.lastFire) / 40, 0, 1);
-
-    // ---- stance: turn in only while no enemy bullet can reach us in time and a shot is plausible ----
-    var exp = minExposure(tick, lat);
-    var reloadT = MX(0, tgt.readyTick - (tick + lat));            // ticks until the target can fire again
-    var patience = tick - MEM.lastFoeFire > CFG.PATIENCE;
-    var fired = MEM.lastFire >= tick - 1;
-    if (MEM.stance === 1) {
-      if (fired || reloadT <= CFG.LEAVE_RELOAD || exp < CFG.LEAVE_EXP) MEM.stance = 0;
-    } else if ((reloadT >= CFG.ENTER_RELOAD && exp >= CFG.LEAVE_EXP) || (patience && exp >= CFG.FORCE_EXP)) {
-      if (MEM.stanceTick < tick - 1 || reloadT >= 14) { MEM.stance = 1; MEM.stanceTick = tick; }
-    }
-    var attack = MEM.stance === 1;
-
-    // ---- navigation ----
-    var goal = computeGoal(tgt, rp), wp = null;
-    if (goal) {
-      wp = waypoint(goal, tick, sx, sy);
-      PNW = MEM.nw;
-      for (k = 0; k < PNW * 2; k++) PWPS[k] = MEM.wps[k];
-    } else PNW = 0;
-    // oscillating in place while a goal exists: commit to the navigation path for a while
-    if (consecutive) { MEM.ring[(tick % 16) * 2] = sx; MEM.ring[(tick % 16) * 2 + 1] = sy; }
-    var ri = (((tick - 12) % 16) + 16) % 16;
-    var net12 = SQ((sx - MEM.ring[ri * 2]) * (sx - MEM.ring[ri * 2]) + (sy - MEM.ring[ri * 2 + 1]) * (sy - MEM.ring[ri * 2 + 1]));
-    if (goal && consecutive && tick - MEM.tick0 > 16 && tick - MEM.lastCommit > 24 && net12 < 12) { MEM.commitUntil = tick + 16; MEM.lastCommit = tick; }
-    var commit = tick < MEM.commitUntil;
-    var goalAng = wp ? AT2(wp.y - sy, wp.x - sx) : null;
-    var bearing = AT2(dTy, dTx);
-    var threatAng = urgentThreat(H, sx, sy);
-
-    // ---- weights for this tick ----
+    var exp = minExposure(tick, lat);                    // ticks until the earliest enemy bullet could reach us
     var cdTicks = MX(0, cd - (1 + lat) * DT - 1e-6) / DT;
     var readyNow = cd <= (1 + lat) * DT + 1e-6;
-    var far = dNow > rp * 1.6;
-    // pointing at a firing solution is worth about as much as making progress, less so when an enemy could reach
-    // us before we could turn off its line again
-    var aimQ = readyNow ? (solQ >= 0.25 ? 1 : 0.5) : cdTicks <= 6 ? 0.7 : 0.3;
-    var aimW = commit ? 0 : CFG.W_AIM * aimQ * clamp((exp - 10) / 8, 0.1, 1) * (attack ? 1.2 : 1);
-    var latW = commit || attack ? 0 : far ? CFG.W_LAT * 0.35 : CFG.W_LAT;
-    var jitW = (!attack && aimedId && !far) ? CFG.W_JIT : 0;
-    var goalW = commit ? CFG.COMMIT : far ? CFG.W_GOAL * 1.6 : CFG.W_GOAL;
-    var jitSign = FL(tick / CFG.JIT_PERIOD) % 2 === 0 ? 1 : -1;
-    var unstick = tick < MEM.unstickUntil;
-    var goalScale = unstick ? 0.3 : 1;
-    var K = 10, last = MEM.lastAct;
-    var safeW = THREATENED ? CFG.W_SAFE_TH : CFG.W_SAFE, hystW = THREATENED ? CFG.W_HYST_TH : CFG.W_HYST;
-    var bothVar = !MEM.latKnown || THREATENED;      // unknown latency: evaluate both application orders
-
-    // ---- candidate manoeuvres ----
-    var cands = [];
-    function mk(tag, fam, mv, td, ta, h) {
-      for (var j = 0; j < cands.length; j++) { var c = cands[j]; if (c.mv === mv && c.td === td && c.h === h && ABS(c.ta - ta) < 1e-6) return; }
-      cands.push({ tag: tag, fam: fam, mv: mv, td: td, ta: ta, h: h, path: false, sc: -1e9 });
-    }
-    // axial family: hull toward the firing direction, moving along the line
-    var tA = toward(aStart, aimAng), err = dNow - rp, radial;
-    if (ABS(err) > rp * 0.15) radial = err > 0 ? 1 : -1; else radial = jitSign;
-    mk('aimR', 0, radial, tA.td, tA.ta, aimAng);
-    mk('aimF', 0, 1, tA.td, tA.ta, aimAng); mk('aimB', 0, -1, tA.td, tA.ta, aimAng);
-    if (goalAng !== null) {
-      var tG = toward(aStart, goalAng), tH = toward(aStart, goalAng + PI);
-      cands.push({ tag: 'goalF', fam: 3, mv: 1, td: tG.td, ta: tG.ta, h: goalAng, path: PNW > 0, sc: -1e9 });
-      cands.push({ tag: 'goalB', fam: 3, mv: -1, td: tH.td, ta: tH.ta, h: goalAng + PI, path: PNW > 0, sc: -1e9 });
-    }
-    // lateral family: velocity perpendicular to the target bearing, tilted to hold the preferred range
-    var rc = clamp(err / (rp * 0.35), -1, 1);
-    for (var side = -1; side <= 1; side += 2) {
-      // angled stance: the narrowest hull angle whose reversal still clears an incoming bullet in flight time,
-      // so the barrel stays close to the target and a snap shot costs only a few ticks
-      var stA = Math.asin(clamp(28 / (6 * MX(2, dNow / BSPD - 1)), CFG.ST_MIN, CFG.ST_MAX));
-      var vA = bearing + side * (stA + rc * 0.35);
-      var tP = toward(aStart, vA), tN = toward(aStart, vA + PI);
-      mk('strF', side, 1, tP.td, tP.ta, vA);
-      mk('strB', side, -1, tN.td, tN.ta, vA + PI);
-    }
-    // evasive family relative to the most urgent real threat
-    if (threatAng !== null) {
-      for (var sd = -1; sd <= 1; sd += 2) {
-        var hS = threatAng + sd * PI / 2, tS = toward(aStart, hS);
-        mk('dodgeF', 4, 1, tS.td, tS.ta, hS); mk('dodgeB', 4, -1, tS.td, tS.ta, hS);
-      }
-      var hF = threatAng + PI, tF = toward(aStart, hF);
-      mk('flee', 4, 1, tF.td, tF.ta, hF);
-    }
-    mk('hold', 4, 0, 0, 0, null);
-    mk('fwd', 4, 1, 0, 0, null); mk('back', 4, -1, 0, 0, null);
-    for (var mvI = -1; mvI <= 1; mvI += 2) for (var tdI = -1; tdI <= 1; tdI += 2) mk('arc', 4, mvI, tdI, 1, null);
-    if (last) mk(last.tag, last.fam, last.mv, last.td, last.ta, last.h);
-
-    // ---- evaluation ----
-    var best = cands[0], bestSc = -1e18;
-    var txK = tgt.px[K * 2], tyK = tgt.px[K * 2 + 1];
-    var gd0 = wp ? SQ((wp.x - sx) * (wp.x - sx) + (wp.y - sy) * (wp.y - sy)) : 0;
-    var sb = SIN(bearing), cb = COS(bearing);
     var hitAng = AT2(HIT - CFG.HIT_MARGIN, MX(40, dNow));   // barrel offset that still hits
-    for (i = 0; i < cands.length; i++) {
-      var c = cands[i];
-      var minC0 = 1e9, far0 = 0, ph0 = 0, bl0 = 0, wa0 = 0, a10 = 0, aK0 = 0, xK0 = 0, yK0 = 0, xE0 = 0, yE0 = 0;
-      var minC1 = 1e9, far1 = 0, ph1 = 0, bl1 = 0, wa1 = 0, a11 = 0, aK1 = 0, xK1 = 0, yK1 = 0, xE1 = 0, yE1 = 0;
-      if (bothVar || lat === 0) {
-        rollout(sx, sy, sa, null, c, H);
-        minC0 = RM.minC; far0 = RM.farPen; ph0 = RM.ph; aK0 = RM.aK; bl0 = RM.blocked; wa0 = RM.wall; a10 = RM.a1; xK0 = RM.xK; yK0 = RM.yK; xE0 = RM.xE; yE0 = RM.yE;
+    // A returned action may already be waiting to run (one tick of decision latency on the live page).
+    var pre = p1 && (lat === 1 || !MEM.latKnown) ? p1 : null;
+    var aStart = pre ? wrap(sa + pre.td * STEP * pre.ta) : sa;
+    solveFire(tgt, sx + COS(aStart) * MUZZLE, sy + SIN(aStart) * MUZZLE, lat, dNow);
+    var hasSol = SOL.P > 0;
+    var aimAng = hasSol ? SOL.ang : AT2(dTy, dTx);
+    var solQ = SOL.P * reliability(SOL.t);
+    var aimQ = readyNow ? (solQ >= 0.25 ? 1 : 0.5) : cdTicks <= 6 ? 0.7 : 0.25;
+    var aimW = CFG.W_AIM * aimQ * clamp((exp - CFG.AIM_EXP_OFF) / CFG.AIM_EXP_SPAN, CFG.AIM_EXP_MIN, 1) * MN(1.5, solQ * 2 + 0.3);
+
+    // ---- standoff and the enemies that constrain it ----
+    var flanked = 0;
+    for (i = 0; i < live.length; i++) {
+      var fe = live[i], los = segClear(sx, sy, fe.x, fe.y, BR), facing = ABS(wrap(AT2(sy - fe.y, sx - fe.x) - fe.angle));
+      var rel = MX(0, fe.readyTick - (tick + lat)), fdE = SQ((fe.x - sx) * (fe.x - sx) + (fe.y - sy) * (fe.y - sy));
+      // Ring around every enemy: keeping roughly this distance leaves the tank in open space, out of
+      // point-blank reach and sideways to the enemy's line. "Exposed" means the enemy can put a bullet
+      // into us within the next few ticks (turn, reload, flight); a shot from inside that ring cannot be
+      // dodged once it is fired, so the only defence is not to be there, whatever else is on offer.
+      fe.exposed = los && rel < 9 && facing / STEP + fdE / BSPD < CFG.EXPOSE_T;
+      fe.loaded = los && rel < 9;
+      var rh = hp === 1 ? CFG.RING_HP1 : 1;
+      fe.r0 = (fe.exposed ? CFG.R_EXP : fe.loaded ? CFG.R_LOS : CFG.R_HIDDEN) * rh;
+      fe.pw = fe.exposed ? CFG.W_DIST_EXP : CFG.W_DIST_LOS;
+      fe.ow = fe.exposed ? CFG.OUT_EXP : CFG.OUT_LOS;
+      if (fe !== tgt && los && SQ((fe.x - sx) * (fe.x - sx) + (fe.y - sy) * (fe.y - sy)) < 300 * 300) flanked++;
+    }
+    var tgtRel = MX(0, tgt.readyTick - (tick + lat));
+    var SO = live.length > 1 ? CFG.SO_FFA : CFG.SO_DUEL;
+    if (hp === 1 || flanked) SO = CFG.SO_SAFE;
+    else if (!flanked && hp > 1 && (tgtRel > 9 || ABS(wrap(AT2(sy - tgt.y, sx - tgt.x) - tgt.angle)) > 2.1)) SO = CFG.SO_OPEN;
+    if (timeLeft < 450 && hp >= maxFoeHp) SO = MX(SO, 200);           // ahead near the end: stay out of trouble
+
+    // ---- control zone: hold it while nobody can dispute it soon, otherwise shoot into it from a standoff ----
+    var holdZone = false, pad = null;
+    if (hasZone) {
+      var nearZ = 1e9, closing = 1e9;
+      for (i = 0; i < live.length; i++) {
+        var fz = live[i], dxf = fz.x - zx, dyf = fz.y - zy, dz = SQ(dxf * dxf + dyf * dyf) || 1;
+        if (dz < nearZ) nearZ = dz;
+        var vt = -(fz.avx * dxf + fz.avy * dyf) / dz;                 // speed toward the zone centre
+        if (vt > 0.6) { var eta = (dz - zr) / vt; if (eta < closing) closing = eta; }
       }
-      if (p1 && (bothVar || lat === 1)) {
-        rollout(sx, sy, sa, p1, c, H + 1);
-        minC1 = RM.minC; far1 = RM.farPen; ph1 = RM.ph; aK1 = RM.aK; bl1 = RM.blocked; wa1 = RM.wall; a11 = RM.a1; xK1 = RM.xK; yK1 = RM.yK; xE1 = RM.xE; yE1 = RM.yE;
-      }
-      var safe = MN(minC0, minC1);
-      var use1 = usePre && p1;
-      var farP = use1 ? far1 : far0;
-      var ph = use1 ? ph1 : ph0, bl = use1 ? bl1 : bl0, wa = use1 ? wa1 : wa0, a1 = use1 ? a11 : a10, aK = use1 ? aK1 : aK0, xK = use1 ? xK1 : xK0, yK = use1 ? yK1 : yK0, xE = use1 ? xE1 : xE0, yE = use1 ? yE1 : yE0;
-      var sc = 0;
-      if (safe < CFG.SAFE) sc -= (CFG.SAFE - safe) * CFG.W_HARD;
-      sc -= farP * CFG.W_FAR;
-      sc += MN(safe, 60) * safeW;
-      sc -= ph * CFG.W_PH;
-      sc -= bl * CFG.W_BLOCK;
-      sc -= wa * CFG.W_WALL / H;
-      if (commit) {
-        // oscillating in place: only the navigation family has a purpose; safety still decides
-        if (c.fam === 3) sc += CFG.COMMIT;
-        if (wp) sc += (gd0 - SQ((xE - wp.x) * (xE - wp.x) + (yE - wp.y) * (yE - wp.y))) / (SPEED * H) * CFG.W_GOAL;
-      } else {
-        sc += (0.35 * aimVal(ABS(wrap(aimAng - a1)), hitAng) + 0.65 * aimVal(ABS(wrap(aimAng - aK)), hitAng)) * aimW * (SOL.P > 0 ? MN(1.5, solQ * 2 + 0.3) : 0.35);
-        if ((c.fam === 1 || c.fam === -1) && !attack) sc += (1 - ABS(wrap(c.h - a1)) / PI) * CFG.W_STANCE;
-        if (wp) {
-          var prog = 0.6 * (gd0 - SQ((xK - wp.x) * (xK - wp.x) + (yK - wp.y) * (yK - wp.y))) / (SPEED * K) + 0.4 * (gd0 - SQ((xE - wp.x) * (xE - wp.x) + (yE - wp.y) * (yE - wp.y))) / (SPEED * H);
-          sc += prog * goalW * goalScale;
-        } else {
-          var dK = SQ((xK - txK) * (xK - txK) + (yK - tyK) * (yK - tyK));
-          if (dK > rp * 1.25) sc -= (dK - rp * 1.25) * CFG.W_RANGE;
-          else if (dK < rp * 0.7) sc -= (rp * 0.7 - dK) * CFG.W_RANGE * 2;
+      var iAmIn = SQ((sx - zx) * (sx - zx) + (sy - zy) * (sy - zy)) < zr * zr;
+      // control points only rank after survival, health and damage: chase them late in an even match
+      var mustScore = timeLeft < 750 && myScore <= topScore;
+      var dispute = MN(nearZ, closing < 1e8 ? zr + closing * SPEED : 1e9);
+      holdZone = dispute > (mustScore ? 150 : 260) || (iAmIn && dispute > 170 && hp > 1);
+    }
+    // ---- repair pack: health ranks above damage, so a damaged tank fetches one it can reach first ----
+    if (hp < 3 && strat && Array.isArray(strat.repairPacks)) {
+      var bestCost = 1e18;
+      for (i = 0; i < strat.repairPacks.length; i++) {
+        var pk = strat.repairPacks[i];
+        if (!pk) continue;
+        var pxk = num(pk.x, 0), pyk = num(pk.y, 0), dp = SQ((pxk - sx) * (pxk - sx) + (pyk - sy) * (pyk - sy));
+        var waitT = pk.available === true ? 0 : pk.nextSpawnTick === null || pk.nextSpawnTick === undefined ? 1e9 : MX(0, num(pk.nextSpawnTick, 1e9) - tick);
+        var travel = dp / SPEED + 8;
+        if (waitT > travel + 30) continue;                            // too early to set out
+        var contested = 0;
+        for (var q4 = 0; q4 < live.length; q4++) {
+          var cf = live[q4];
+          if (cf.hp < 3 && SQ((cf.x - pxk) * (cf.x - pxk) + (cf.y - pyk) * (cf.y - pyk)) + 150 < dp) contested = 1;
         }
-        var latd = ABS(-(xK - sx) * sb + (yK - sy) * cb);
-        sc += MN(latd, 27) / 27 * latW;
-        if (c.fam === jitSign) sc += jitW;
-        for (var q = 0; q < live.length; q++) {
-          var o2 = live[q];
-          if (o2 === tgt) continue;
-          var od = SQ((xK - o2.px[K * 2]) * (xK - o2.px[K * 2]) + (yK - o2.px[K * 2 + 1]) * (yK - o2.px[K * 2 + 1]));
-          if (od < 130 * 130) sc -= (130 - SQ(od)) * 0.04;
-        }
-        if (unstick && last && c.mv === -last.mv && c.mv) sc += 6;
-        // keep the heading: a new hull direction costs ticks of turning in place
-        var lastH = last ? (last.h === null ? sa : last.h) : 0;
-        if (last && c.tag === last.tag) sc += hystW;
-        else if (last) sc += hystW * MX(0, 1 - ABS(wrap((c.h === null ? a1 : c.h) - lastH)) / (PI / 3));
+        var cost = travel + (waitT > travel ? (waitT - travel) * 0.5 : 0) + (contested && !pk.available && dp > 90 * 90 ? 300 : 0);
+        if (cost < bestCost) { bestCost = cost; pad = { x: pxk, y: pyk }; }
       }
-      c.sc = sc;
-      if (sc > bestSc) { bestSc = sc; best = c; }
     }
 
-    // ---- fire decision for the chosen manoeuvre ----
-    var total = usePre ? H + 1 : H;
-    rollout(sx, sy, sa, usePre ? p1 : null, best, total);
-    var fk = 1 + lat;                                   // rollout step in which the returned action executes
-    var fire = false, bestP = 0, fireFoe = tgt;
+    // ---- navigation goal ----
+    var losT = segClear(sx, sy, tgt.x, tgt.y, BR), goal = null, navW = 1;
+    if (pad) { goal = pad; navW = 2; }
+    else if (holdZone && SQ((sx - zx) * (sx - zx) + (sy - zy) * (sy - zy)) > (zr + 50) * (zr + 50)) goal = { x: zx, y: zy };
+    else if (dNow > SO * CFG.NAV_APPROACH || !losT) goal = computeGoal(tgt, SO);
+    var wp = goal ? waypoint(goal, tick, sx, sy) : null;
+
+    // ---- trajectory search: safety first, purpose among the safe trajectories ----
+    var total = H + (pre ? 1 : 0), s0 = pre ? 2 : 1, kMid = MN(total, s0 + 7);
+    for (k = 0; k <= H + 1; k++) URG[k] = 1 / (1 + 0.02 * k);
+    SX = sx; SY = sy; SA = sa;
+    var last = MEM.lastAct, lastGear = last ? last.mv : 0, lastDir = last ? last.td : 0;
+    var zrInR = zr - 10, zrIn = zrInR * zrInR;
+    var plans = [], seen = {};
+    function add(face, rate, gear, ch, next, exit, keep) {
+      face = wrap(face); exit = wrap(exit);
+      var key = FL(face * 12) + ',' + rate + ',' + gear + ',' + ch + ',' + next + ',' + FL(exit * 12);
+      if (seen[key]) return;
+      seen[key] = 1;
+      plans.push({ face: face, rate: rate, gear: gear, ch: ch, next: next, exit: exit, keep: !!keep });
+    }
+    var route = wp ? AT2(wp.y - sy, wp.x - sx) : null;
+    for (var g = -1; g <= 1; g++) { add(aimAng, 1, g, 0, 0, 0); add(sa, 1, g, 0, 0, 0); }
+    for (g = -1; g <= 1; g += 2) {
+      if (route !== null) { add(route, 1, g, 0, 0, 0); add(route + PI, 1, -g, 0, 0, 0); }
+      for (var o = -2; o <= 2; o++) if (o) add(sa + o * 0.8, 1, g, 0, 0, 0);
+      for (o = -1; o <= 1; o += 2) { add(sa + o * 0.8, 0.5, g, 0, 0, 0); add(sa + o * 1.6, 0.5, g, 0, 0, 0); }
+    }
+    // the remainder of last tick's plan keeps an escape route that was already found
+    var pv = MEM.plan;
+    if (pv) {
+      if (pre || !MEM.latKnown) add(pv.face, pv.rate, pv.gear, pv.ch, pv.next, pv.exit, 1);
+      else if (pv.ch > 1) add(pv.face, pv.rate, pv.gear, pv.ch - 1, pv.next, pv.exit, 1);
+      else if (pv.ch === 1) add(pv.exit, 1, pv.next, 0, 0, 0, 1);
+      else add(pv.face, pv.rate, pv.gear, 0, 0, 0, 1);
+    }
+    buildSweep(total);
+    var bestScore = -1e18, bestPlan = plans[0];
+    function value(p) {
+      simulate(p, pre, total);
+      var risk = 0, minC = 1e9, kk, j, cnt, idx, c, u, px, py;
+      for (kk = 1; kk <= total; kk++) {
+        u = URG[kk - 1]; px = RX[kk]; py = RY[kk]; cnt = NEARC[kk];
+        for (j = 0; j < cnt; j++) {
+          idx = NEARI[kk * 64 + j];
+          c = traceDist(idx, kk, px, py) - HIT;
+          if (TINFO[idx * 8] === 0) {                                 // a real bullet
+            if (c < minC) minC = c;
+            if (c < 0) { risk += (CFG.R_HIT - 0.3 * c) * u; if (risk > 600) { p.minC = minC; return -1e9; } }
+            else if (c < CFG.GRAZE) risk += (CFG.GRAZE - c) * (CFG.GRAZE - c) * CFG.W_GRAZE * u;
+          } else if (c < 8) risk += (8 - c) * 0.15 * TINFO[idx * 8 + 5] * u;   // a loaded enemy barrel
+        }
+      }
+      p.minC = minC; p.full = 0;
+      if (CFG.PURPOSE_CAP + 0.7 - risk < bestScore) return -risk;               // cannot win any more
+      var xE = RX[total], yE = RY[total], xM = RX[kMid], yM = RY[kMid];
+      // ordinary purposes are bounded as a whole: a predicted hit is always worth more than any of them
+      var sc = -risk, purpose = 0, ringIn = 0, ringOut = 0;
+      if (hasSol) {
+        purpose += aimW * (0.4 * aimVal(ABS(wrap(aimAng - RA[s0])), hitAng) + 0.6 * aimVal(ABS(wrap(aimAng - RA[kMid])), hitAng));
+        if (readyNow && ABS(wrap(aimAng - RA[s0])) < hitAng * 0.6) purpose += CFG.AIM_NOW;
+      }
+      if (wp) {
+        var ux = wp.x - sx, uy = wp.y - sy, ul = SQ(ux * ux + uy * uy) || 1; ux /= ul; uy /= ul;
+        purpose += navW * CFG.W_PROG * (0.5 * ((xM - sx) * ux + (yM - sy) * uy) + 0.5 * ((xE - sx) * ux + (yE - sy) * uy));
+      } else if (holdZone) {
+        var dzE = SQ((xE - zx) * (xE - zx) + (yE - zy) * (yE - zy));
+        purpose += dzE < zrIn ? CFG.ZONE_HOLD : -(SQ(dzE) - zrInR) * 0.01;
+      }
+      for (var q3 = 0; q3 < live.length; q3++) {
+        var e2 = live[q3], ex = e2.px[H * 2], ey = e2.px[H * 2 + 1];
+        var dE = SQ((xE - ex) * (xE - ex) + (yE - ey) * (yE - ey));
+        if (dE < e2.r0) ringIn += e2.pw * (dE * dE - e2.r0 * e2.r0) / (e2.r0 * e2.r0);   // inside: push out, hard
+        else ringOut -= e2.ow * (dE - e2.r0) / e2.r0;                                   // outside: drift back, gently
+        if (e2.exposed && e2 === tgt && dNow < 260) {
+          // under a loaded barrel: put some lateral offset between us and its line
+          purpose += MN(0.6, MN(36, ABS((xM - sx) * (tgt.y - sy) - (yM - sy) * (tgt.x - sx)) / dNow0) * 0.012);
+        }
+      }
+      purpose += MX(-CFG.OUT_CAP, ringOut);
+      var cl = 45 * (1 - MAP.cost[cellAt(xE, yE)]);
+      if (cl < 36) purpose -= (36 - cl) * 0.03;
+      purpose += MN(TR.moved, 45) * CFG.W_MOVE - TR.blocked * CFG.W_BLOCK;
+      if (last) {
+        if (p.gear === lastGear) purpose += 0.05;
+        var dir = p.acts && p.acts.length ? p.acts[0][1] : wrap(p.face - aStart);
+        if (dir * lastDir < 0) purpose -= CFG.W_REVERSAL;
+      }
+      if (p.keep) purpose += 0.06;
+      p.full = 1; p.x = xE; p.y = yE;
+      p.score = MX(-CFG.PURPOSE_CAP, MN(CFG.PURPOSE_CAP, purpose)) + MX(-CFG.RING_CAP, ringIn) - risk - tailAt(xE, yE);
+      return p.score;
+    }
+    for (i = 0; i < plans.length; i++) { var v = value(plans[i]); if (v > bestScore) { bestScore = v; bestPlan = plans[i]; } }
+    if (bestScore < -0.4) {
+      // every plain trajectory is grazed: add braking, standing starts and mid-course reversals
+      var n0 = plans.length, fh, g2, ch2;
+      for (o = -1; o <= 1; o++) for (g2 = -1; g2 <= 1; g2 += 2) {
+        fh = sa + o * 1.9;
+        add(fh, 1, 0, 3, g2, fh); add(fh, 1, g2, 5, 0, fh);
+        for (ch2 = 2; ch2 <= 11; ch2 += 3) add(fh, 1, g2, ch2, -g2, fh);
+      }
+      for (i = n0; i < plans.length; i++) { v = value(plans[i]); if (v > bestScore) { bestScore = v; bestPlan = plans[i]; } }
+    }
+    // ---- escape search: a hit is predicted for every planned manoeuvre, so search a finer action set ----
+    if (bestPlan.minC < CFG.EMERG_C) {
+      // The search keeps the B best nodes per depth in preallocated arrays (no object per node): one slow
+      // decision costs a tick, and garbage collection pauses are the only source of slow decisions here.
+      var D = MN(12, total - s0 + 1), x0 = sx, y0 = sy, a0 = sa, base = 0, nCur = 1, d, nI, aI, ax, ex2, ey2, mc2, kk2, cnt2, c2;
+      var topN = 0, bestD = 0, B = CFG.EMERG_B | 0, pi, ea, j2, idx2, hI, hp, hl, hr, hc, mi, src, vx, vy, va, vmc, vac, vpar;
+      if (pre) {
+        a0 = aStart;
+        if (pre.mv) { var qx0 = x0 + COS(a0) * SPEED * pre.mv, qy0 = y0 + SIN(a0) * SPEED * pre.mv; if (freeAt(qx0, qy0, 1)) { x0 = qx0; y0 = qy0; } }
+      }
+      EB_X[0] = x0; EB_Y[0] = y0; EB_A[0] = a0; EB_MC[0] = 1e9; EB_ACT[0] = -1; EB_PAR[0] = -1;
+      for (d = 1; d <= D; d++) {
+        kk2 = s0 + d - 1; cnt2 = NEARC[kk2];
+        var cut = EB_MC[base] - CFG.EMERG_SPREAD;
+        topN = 0;
+        for (nI = 0; nI < nCur; nI++) {
+          pi = base + nI;
+          if (EB_MC[pi] < cut) continue;
+          for (aI = 0; aI < EACTS.length; aI++) {
+            ea = EACTS[aI];
+            ax = wrap(EB_A[pi] + ea[1] * STEP * ea[2]); ex2 = EB_X[pi]; ey2 = EB_Y[pi];
+            if (ea[0]) { var mx2 = ex2 + COS(ax) * SPEED * ea[0], my2 = ey2 + SIN(ax) * SPEED * ea[0]; if (freeAt(mx2, my2, kk2)) { ex2 = mx2; ey2 = my2; } }
+            mc2 = EB_MC[pi];
+            for (j2 = 0; j2 < cnt2; j2++) {
+              idx2 = NEARI[kk2 * 64 + j2];
+              if (TINFO[idx2 * 8] !== 0) continue;
+              c2 = traceDist(idx2, kk2, ex2, ey2) - HIT;
+              if (c2 < mc2) { mc2 = c2; if (mc2 < cut) break; }
+            }
+            if (mc2 < cut) continue;
+            if (topN < B) {                                      // heap not full: sift up
+              hI = topN++;
+              while (hI > 0) {
+                hp = (hI - 1) >> 1; if (EH_MC[hp] <= mc2) break;
+                EH_MC[hI] = EH_MC[hp]; EH_X[hI] = EH_X[hp]; EH_Y[hI] = EH_Y[hp]; EH_A[hI] = EH_A[hp]; EH_ACT[hI] = EH_ACT[hp]; EH_PAR[hI] = EH_PAR[hp];
+                hI = hp;
+              }
+            } else if (mc2 > EH_MC[0]) {                         // replace the weakest of the B best: sift down
+              hI = 0;
+              while (1) {
+                hl = 2 * hI + 1; if (hl >= topN) break;
+                hr = hl + 1; hc = hr < topN && EH_MC[hr] < EH_MC[hl] ? hr : hl;
+                if (EH_MC[hc] >= mc2) break;
+                EH_MC[hI] = EH_MC[hc]; EH_X[hI] = EH_X[hc]; EH_Y[hI] = EH_Y[hc]; EH_A[hI] = EH_A[hc]; EH_ACT[hI] = EH_ACT[hc]; EH_PAR[hI] = EH_PAR[hc];
+                hI = hc;
+              }
+            } else continue;
+            EH_MC[hI] = mc2; EH_X[hI] = ex2; EH_Y[hI] = ey2; EH_A[hI] = ax; EH_ACT[hI] = aI; EH_PAR[hI] = pi;
+          }
+        }
+        if (!topN) break;
+        mi = 0;                                                 // the best child first: it sets the bar of the next depth
+        for (i = 0; i < topN; i++) if (EH_MC[i] > EH_MC[mi]) mi = i;
+        for (i = 0; i < topN; i++) {
+          src = i === 0 ? mi : i === mi ? 0 : i;
+          EB_X[base + 256 + i] = EH_X[src]; EB_Y[base + 256 + i] = EH_Y[src]; EB_A[base + 256 + i] = EH_A[src];
+          EB_MC[base + 256 + i] = EH_MC[src]; EB_ACT[base + 256 + i] = EH_ACT[src]; EB_PAR[base + 256 + i] = EH_PAR[src];
+        }
+        base += 256; nCur = topN; bestD = d;
+      }
+      // the escape is only another candidate: it must win the same evaluation as every planned manoeuvre
+      if (bestD && EB_MC[base] > bestPlan.minC) {
+        var eact = [], ni = base;
+        while (EB_PAR[ni] >= 0) { eact.push(EACTS[EB_ACT[ni]]); ni = EB_PAR[ni]; }
+        eact.reverse();
+        var ePlan = { acts: eact, face: wrap(a0 + eact[0][1] * STEP * eact[0][2]), rate: 1, gear: eact[0][0], ch: 0, next: 0, exit: 0, keep: false, minC: EB_MC[base] };
+        v = value(ePlan);
+        if (v > bestScore) { bestScore = v; bestPlan = ePlan; }
+      }
+    }
+    simulate(bestPlan, pre, total);
+
+    // ---- fire decision for the chosen first step ----
+    var fk = s0, fire = false, bestP = 0, fireFoe = tgt;
     var xf = RX[fk], yf = RY[fk], af = RA[fk];
     if (readyNow && !muzzleBlocked(xf, yf, af)) {
       var fmx = xf + COS(af) * MUZZLE, fmy = yf + SIN(af) * MUZZLE;
@@ -1247,17 +1363,26 @@
         // remember the shot so that the target's answer can be learned
         var jA = PR.t ? lat + PR.t - 1 : lat + FL(SQ((fireFoe.x - xf) * (fireFoe.x - xf) + (fireFoe.y - yf) * (fireFoe.y - yf)) / BSPD + 0.5);
         var jE = MN(22, jA + 4), rec = { foeId: fireFoe.id, foeAlive: true, t0: tick, jArr: jA, jEnd: jE, hp0: num(fireFoe.hp, 3), got: 0, resolved: false, hyp: new Float64Array(6 * 24 * 2), act: new Float64Array(24 * 2) };
-        var src = fireFoe === tgt ? HYP : HYP;
-        if (fireFoe !== tgt) { /* hypotheses of the opportunistic target are in HYP right now */ }
         for (var hh = 0; hh < 6; hh++) for (var jj = 0; jj <= jE; jj++) { rec.hyp[(hh * 24 + jj) * 2] = HYP[hh * HOFF + jj * 2]; rec.hyp[(hh * 24 + jj) * 2 + 1] = HYP[hh * HOFF + jj * 2 + 1]; }
         MEM.shot = rec;
       }
     }
 
-    MEM.lastAct = { tag: best.tag, fam: best.fam, mv: best.mv, td: best.td, ta: best.ta, h: best.h };
+    var turnD = wrap(RA[fk] - RA[fk - 1]);
+    var mv = bestPlan.gear, td = turnD > 1e-9 ? 1 : turnD < -1e-9 ? -1 : 0, ta = td ? clamp(ABS(turnD) / STEP, 0, 1) : 0;
+    // what remains of the plan for the next decision
+    var nx = bestPlan;
+    if (bestPlan.acts) nx = { acts: bestPlan.acts.slice(1), face: bestPlan.face, rate: 1, gear: (bestPlan.acts[1] || bestPlan.acts[0])[0], ch: 0, next: 0, exit: bestPlan.face };
+    else if (!pre && MEM.latKnown) {
+      if (bestPlan.ch > 1) nx = { face: bestPlan.face, rate: bestPlan.rate, gear: bestPlan.gear, ch: bestPlan.ch - 1, next: bestPlan.next, exit: bestPlan.exit };
+      else if (bestPlan.ch === 1) nx = { face: bestPlan.exit, rate: 1, gear: bestPlan.next, ch: 0, next: 0, exit: bestPlan.exit };
+      else nx = { face: bestPlan.face, rate: bestPlan.rate, gear: bestPlan.gear, ch: 0, next: 0, exit: bestPlan.exit };
+    } else nx = { face: bestPlan.face, rate: bestPlan.rate, gear: bestPlan.gear, ch: bestPlan.ch, next: bestPlan.next, exit: bestPlan.exit };
+    MEM.plan = nx;
+    MEM.lastAct = { mv: mv, td: td, ta: ta };
     MEM.prevPending = p1;
-    MEM.pending = { mv: best.mv, td: best.td, ta: best.ta, fire: fire };
-    return { mv: best.mv, td: best.td, ta: best.ta, fire: fire };
+    MEM.pending = { mv: mv, td: td, ta: ta, fire: fire };
+    return { mv: mv, td: td, ta: ta, fire: fire };
   }
 
   function sanitize(a) {
