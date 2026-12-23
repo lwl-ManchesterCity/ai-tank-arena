@@ -706,25 +706,6 @@ function showResults(result: MatchResult, markFresh = true): void {
         </table>
       </div>
     </section>
-
-    <section class="panel report-meta-grid">
-      <div class="meta-block">
-        <h3>参赛算法版本指纹（SHA-256）</h3>
-        <div class="hash-grid mono">
-          ${Object.entries(result.provenance?.algorithmHashes ?? {}).map(([id, hash]) =>
-            `<div class="hash-item"><span>${id}</span><span>${hash.slice(0, 12)}</span></div>`,
-          ).join('')}
-        </div>
-      </div>
-      <div class="meta-block">
-        <h3>关键时间线</h3>
-        <div class="timeline-list mono">
-          ${result.timeline.length
-            ? result.timeline.map((event) => `<div><span>${formatTime(event.tick / 30)}</span> ${event.message}</div>`).join('')
-            : '<div class="empty">无关键事件</div>'}
-        </div>
-      </div>
-    </section>
   `;
 
   document.querySelector('#report-back-arena')?.addEventListener('click', () => switchTab('arena'));
