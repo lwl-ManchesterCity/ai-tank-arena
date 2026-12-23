@@ -62,6 +62,18 @@ describe('Worker sandbox', () => {
     expect(result.error).toMatch(/timed out/i);
   });
 
+  it('flags soft budget overruns by actual execution time without killing the worker', async () => {
+    const pool = SandboxPool.fromSources(
+      { slow: 'let count = 0; function decide(o) { count++; const end = Date.now() + 8; while (Date.now() < end) {} return { move: "forward", turn: "none", fire: false }; }' },
+      { hardTimeoutMs: 100, softBudgetMs: 3 },
+    );
+    pools.push(pool);
+    const result = await pool.decide('slow', observation());
+    expect(result.timedOut).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.executionMs).toBeGreaterThanOrEqual(3);
+  });
+
   it('rejects illegal output through the engine fallback', async () => {
     const pool = poolWith('function decide(o) { return { move: "teleport", turn: 42, fire: "yes" }; }', BOTS[0].id);
     const result = await pool.decide(BOTS[0].id, observation());

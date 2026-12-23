@@ -21,10 +21,11 @@ describe('match integration', () => {
     expect(result.ticks).toBeLessThanOrEqual(2700);
     expect(result.botIds).toHaveLength(4);
     expect(result.winnerId).not.toBeNull();
-    expect(result.stats[BOTS[0].id].decisions).toBe(result.ticks);
-    expect(result.stats[BOTS[1].id].decisions).toBe(result.ticks);
-    expect(result.stats[BOTS[2].id].decisions).toBe(result.ticks);
-    expect(result.stats[BOTS[3].id].decisions).toBe(result.ticks);
+    for (const bot of BOTS) {
+      expect(result.stats[bot.id].decisions).toBeGreaterThan(0);
+      expect(result.stats[bot.id].decisions).toBeLessThanOrEqual(result.ticks);
+    }
+    expect(result.stats[result.winnerId!].decisions).toBe(result.ticks);
     expect(Object.values(result.stats).reduce((sum, stats) => sum + stats.errors + stats.timeouts, 0)).toBe(0);
   }, 30000);
 

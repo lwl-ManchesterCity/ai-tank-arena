@@ -33,12 +33,24 @@ interface WorkerSlot {
   waiters: Array<{ observation: Observation; resolve: (result: DecisionResult) => void }>;
 }
 
+export interface SandboxPoolOptions {
+  hardTimeoutMs?: number;
+  softBudgetMs?: number;
+}
+
 export class SandboxPool {
   private readonly slots = new Map<string, WorkerSlot>();
+  private readonly hardTimeoutMs: number;
+  private readonly softBudgetMs?: number;
   private stopped = false;
 
-  static fromSources(sources: Record<string, string>): SandboxPool {
-    const pool = new SandboxPool();
+  constructor(options: SandboxPoolOptions = {}) {
+    this.hardTimeoutMs = options.hardTimeoutMs ?? DECISION_TIMEOUT_MS;
+    this.softBudgetMs = options.softBudgetMs;
+  }
+
+  static fromSources(sources: Record<string, string>, options?: SandboxPoolOptions): SandboxPool {
+    const pool = new SandboxPool(options);
     for (const [id, source] of Object.entries(sources)) {
       validateSource(source);
       pool.slots.set(id, pool.createSlot(id, source, `${id}/bot.js`));
@@ -46,8 +58,8 @@ export class SandboxPool {
     return pool;
   }
 
-  static async load(bots: BotDefinition[]): Promise<SandboxPool> {
-    const pool = new SandboxPool();
+  static async load(bots: BotDefinition[], options?: SandboxPoolOptions): Promise<SandboxPool> {
+    const pool = new SandboxPool(options);
     await Promise.all(bots.map(async (bot) => {
       const algorithm = loadAlgorithm(fileURLToPath(new URL(`../../bots/${bot.file}`, import.meta.url)));
       pool.slots.set(bot.id, pool.createSlot(bot.id, algorithm.source, algorithm.filename));
@@ -70,9 +82,17 @@ export class SandboxPool {
       const pending = slot.pending;
       if (!pending || message.requestId !== pending.requestId) return;
       this.clearPending(slot);
+      const executionMs = Number(message.executionMs) || 0;
+      if (message.type === 'result' && this.softBudgetMs !== undefined && executionMs > this.softBudgetMs) {
+        pending.resolve({
+          id, tick: pending.tick, raw: { ...DEFAULT_ACTION },
+          valid: false, executionMs, error: `Decision exceeded ${this.softBudgetMs}ms budget (${executionMs.toFixed(1)}ms)`, timedOut: true,
+        });
+        return;
+      }
       pending.resolve({
         id, tick: pending.tick, raw: message.type === 'result' ? message.value : { ...DEFAULT_ACTION },
-        valid: message.type === 'result', executionMs: Number(message.executionMs) || 0, error: message.error,
+        valid: message.type === 'result', executionMs, error: message.error,
       });
     });
     worker.on('message', (message) => {
@@ -126,7 +146,7 @@ export class SandboxPool {
         this.clearPending(slot);
         resolve(this.failure(id, observation.tick, 'Decision timed out', true));
         this.restart(slot);
-      }, DECISION_TIMEOUT_MS);
+      }, this.hardTimeoutMs);
       slot.pending = { resolve, timer, requestId, tick: observation.tick };
       slot.worker.postMessage({ type: 'decide', observation, requestId });
     });

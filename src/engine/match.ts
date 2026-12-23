@@ -123,6 +123,7 @@ export class MatchEngine {
     if (rawActions) {
       for (const [id, action] of Object.entries(rawActions)) this.setAction(id, action);
     }
+    // Phase 1: all living tanks update cooldown, turn, and move before anyone fires.
     for (const tank of this.tanks) {
       if (!tank.alive) continue;
       tank.cooldown = Math.max(0, tank.cooldown - FIXED_DT);
@@ -140,6 +141,10 @@ export class MatchEngine {
       } else if (direction !== 0) {
         this.stats[tank.id].blockedMoveTicks++;
       }
+    }
+    // Phase 2: all living tanks fire from their post-movement positions.
+    for (const tank of this.tanks) {
+      if (!tank.alive) continue;
       if (tank.action.fire && tank.cooldown <= 0) this.fire(tank);
     }
     this.updateBullets();

@@ -1,9 +1,9 @@
 {
   "id": "grok",
-  "name": "Grok 测试算法",
+  "name": "Grok",
   "modelId": null,
-  "source": "builtin-test",
-  "promptVersion": null,
+  "source": "external-model",
+  "sha256Prefix": "24e3a2176916",
   "validated": true,
-  "note": "Deterministic local test algorithm; no real model was called."
+  "note": "Model-authored algorithm; exact model version pending user confirmation. Refer to match provenance SHA-256."
 }

@@ -1,151 +1,287 @@
 import { version } from '../../package.json';
 import { interpolateState } from './interpolation';
 import './style.css';
-import type { ClientCommand, PublicState, Ruleset, ServerMessage, TankState } from '../shared/types';
+import type { ClientCommand, MatchResult, PublicState, Ruleset, ServerMessage, TankState } from '../shared/types';
 import { TICK_RATE } from '../shared/constants';
 import { BattleRenderer } from './renderer';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) throw new Error('Missing #app');
+
 app.innerHTML = `
   <div class="app-shell">
-    <aside class="sidebar">
-      <a class="brand" href="#arena" aria-label="坦克算法竞技场首页">
-        <span class="brand-mark"><span></span></span>
-        <span class="brand-copy"><strong>TANK ARENA</strong><small>算法对战平台</small></span>
-      </a>
-      <nav class="main-nav" aria-label="主导航">
-        <a class="nav-item active" href="#arena"><span class="nav-icon">⌖</span><span>对战竞技场</span><em>LIVE</em></a>
-        <a class="nav-item" href="#algorithms"><span class="nav-icon">▦</span><span>参赛算法</span></a>
-        <a class="nav-item" href="#results"><span class="nav-icon">◷</span><span>比赛记录</span></a>
-      </nav>
-      <div class="sidebar-section">
-        <div class="sidebar-label">参赛模型 <span id="selected-count">4 / 4</span></div>
-        <div class="model-list" id="model-list"></div>
-      </div>
-      <div class="sidebar-note">
-        <span class="note-icon">◇</span>
-        <strong>本地离线运行</strong>
-        <p>算法在独立 Worker 中执行，对战期间零模型请求。</p>
-      </div>
-      <div class="sidebar-footer"><span class="dot"></span> 引擎在线 <small>v${version}</small></div>
-    </aside>
-
-    <div class="workspace">
-      <header class="topbar">
-        <div>
-          <div class="breadcrumb">工作台 <span>/</span> <strong>对战竞技场</strong></div>
-          <h1>模型算法竞技场</h1>
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><span></span></span>
+          <strong class="brand-title">TANK ARENA</strong>
+          <span class="version-pill">v${version}</span>
         </div>
-        <div class="topbar-meta">
-          <span class="offline-pill"><i></i> 本地对战</span>
-          <span class="seed-label">SEED <strong id="top-seed">20261203</strong></span>
-          <span class="connection"><span id="connection" class="dot"></span><span id="connection-text">连接中</span></span>
-        </div>
-      </header>
+        <span class="topbar-divider" aria-hidden="true"></span>
+        <nav class="view-tabs" aria-label="主视图切换">
+          <button type="button" id="tab-arena" class="seg-btn active">实时战场</button>
+          <button type="button" id="tab-report" class="seg-btn">
+            <span>赛后报告</span>
+            <span id="report-badge" class="report-badge" hidden><i></i>已出炉</span>
+          </button>
+        </nav>
+      </div>
 
-      <main class="content">
-        <section class="battle-card panel" id="arena">
-          <div class="panel-heading">
-            <div class="heading-copy"><span class="eyebrow">BATTLE FIELD</span><h2 id="battle-title">四模型实时混战</h2></div>
-            <div class="heading-actions"><span id="phase" class="status-badge idle">等待开始</span><span class="tick-badge">TICK <strong id="tick">0</strong></span></div>
-          </div>
+      <div class="telemetry-pill">
+        <span id="phase" class="phase-tag idle"><i></i>等待开始</span>
+        <span class="sep">|</span>
+        <span id="time" class="mono">00:00 <small>/ 01:30</small></span>
+        <span class="sep">|</span>
+        <span class="mono">TICK <strong id="tick">0</strong></span>
+      </div>
 
-          <div class="player-strip" id="scoreboard"></div>
+      <div class="topbar-right">
+        <span id="status-toast" class="status-toast" hidden></span>
+        <span class="connection"><span id="connection" class="dot"></span><span id="connection-text">连接中</span></span>
+      </div>
+    </header>
 
-          <div class="stage-toolbar">
-            <div class="toolbar-actions">
-              <button id="start" class="primary"><span>▶</span> 开始对战</button>
-              <button id="pause" class="secondary"><span>Ⅱ</span> 暂停</button>
-              <button id="resume" class="secondary"><span>▷</span> 继续</button>
-              <button id="reset" class="icon-button" title="重置比赛" aria-label="重置比赛">↻</button>
+    <main id="view-arena" class="arena-container">
+      <!-- 1. Collapsible Config Drawer (above HUD & battlefield) -->
+      <section class="panel config-drawer" id="config-drawer">
+        <button type="button" id="config-toggle" class="config-summary" aria-expanded="false" aria-controls="config-body">
+          <span class="config-summary-left">
+            <strong class="config-title">对局配置</strong>
+            <span id="config-summary-text" class="config-summary-text">四车混战 · 标准对战 · DeepSeek / GPT / Grok / Qwen</span>
+          </span>
+          <span class="config-toggle-indicator"><span id="config-toggle-label">展开配置</span> <i class="chevron">▾</i></span>
+        </button>
+
+        <div id="config-body" class="config-body" hidden>
+          <div class="config-row">
+            <div class="config-field">
+              <span class="field-label">对战模式</span>
+              <div class="seg-group" id="mode-seg" role="group" aria-label="对战模式">
+                <button type="button" data-mode="ffa" class="seg-btn active">四车混战</button>
+                <button type="button" data-mode="duel" class="seg-btn">1v1 单挑</button>
+              </div>
             </div>
-            <div class="stage-caption"><span class="caption-line"></span> SECTOR 07 <span class="caption-dim">/ 960 × 640</span></div>
+
+            <div class="config-field">
+              <span class="field-label">玩法规则</span>
+              <div class="seg-group" id="ruleset-seg" role="group" aria-label="玩法规则">
+                <button type="button" data-ruleset="standard" class="seg-btn active">标准对战</button>
+                <button type="button" data-ruleset="strategy" class="seg-btn">战略对战</button>
+              </div>
+            </div>
           </div>
 
-          <div class="canvas-wrap">
+          <div class="config-models">
+            <div class="config-models-head">
+              <span class="field-label">参赛模型 <small id="model-hint">选择 4 个不同模型</small></span>
+              <span id="selected-count" class="mono count-pill">已选 4 / 4</span>
+            </div>
+            <div class="model-chip-grid" id="model-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Unified Compact Player HUD Strip -->
+      <div class="hud-strip" id="scoreboard"></div>
+
+      <!-- 3. Control Dock directly above the battlefield -->
+      <section class="panel control-dock">
+        <div class="dock-left">
+          <button type="button" id="start" class="btn-primary"><span>▶</span> 开始对战</button>
+          <button type="button" id="pause-toggle" class="btn-secondary" disabled><span>Ⅱ</span> 暂停</button>
+          <button type="button" id="replay-seed" class="btn-ghost" title="复用当前局的种子和阵容重新对战" disabled>⟲ 同局复盘</button>
+          <button type="button" id="reset" class="btn-ghost" title="重置比赛">↻ 重置</button>
+        </div>
+
+        <div class="dock-right">
+          <button type="button" id="trail-toggle" class="btn-ghost toggle-active" aria-pressed="true" title="开关子弹归属颜色与尾迹">弹道着色</button>
+          <span class="dock-label">倍速</span>
+          <div class="seg-group speed-seg" id="speed-seg" role="group" aria-label="播放速度">
+            <button type="button" data-speed="1" class="seg-btn active">1×</button>
+            <button type="button" data-speed="2" class="seg-btn">2×</button>
+            <button type="button" data-speed="4" class="seg-btn">4×</button>
+          </div>
+          <button type="button" id="goto-report" class="btn-secondary report-shortcut" hidden>查看本场报告 →</button>
+        </div>
+      </section>
+
+      <!-- 4. Battlefield & Battle Feed aligned at the exact same top edge -->
+      <div class="battle-row">
+        <section class="panel stage-panel">
+          <div class="canvas-frame">
             <canvas id="battle" aria-label="坦克对战战场"></canvas>
           </div>
-          <div class="strategy-info" id="strategy-info" hidden></div>
-          <div class="match-info">
-            <div><span>比赛时间</span><strong id="time">00:00 <small>/ 01:30</small></strong></div>
-            <div><span>存活单位</span><strong id="alive">4 <small>/ 4</small></strong></div>
-            <div><span>当前领先</span><strong id="leader">—</strong></div>
-            <div class="progress-track"><span id="match-progress"></span></div>
+          <div class="stage-status-bar">
+            <div id="strategy-info" class="strategy-inline"></div>
+            <div class="match-progress-inline">
+              <span id="alive" class="mono">4 <small>/ 4 存活</small></span>
+              <div class="progress-track"><span id="match-progress"></span></div>
+            </div>
           </div>
         </section>
 
-        <aside class="right-rail">
-          <section class="panel settings-card">
-            <div class="rail-heading"><h3>比赛配置</h3><span>CONFIG</span></div>
-            <label class="field"><span>对战模式</span><select id="mode"><option value="ffa">四车自由混战</option><option value="duel">所选前两名 1v1</option></select></label>
-            <label class="field"><span>玩法规则</span><select id="ruleset"><option value="standard">标准对战</option><option value="strategy">战略对战 · 控制区与修复包</option></select></label>
-            <div class="field-row">
-              <label class="field"><span>随机种子</span><input id="seed" type="number" placeholder="留空随机生成" min="0" max="4294967295" step="1" /></label>
-              <label class="field"><span>播放速度</span><select id="speed"><option value="1">1× 实时</option><option value="2">2× 快速</option><option value="4">4× 极速</option></select></label>
+        <aside class="feed-column">
+          <section class="panel feed-panel">
+            <div class="panel-head">
+              <h2>战况记录</h2>
+              <span id="feed-meta" class="panel-meta">实时事件</span>
             </div>
-            <p class="field-hint">留空每场随机；输入种子可复现比赛</p>
-          </section>
-
-          <section class="panel ranking-card">
-            <div class="rail-heading"><h3>实时排名</h3><span id="alive-pill">4 ALIVE</span></div>
-            <div id="leaderboard" class="leaderboard"></div>
-          </section>
-
-          <section class="panel feed-card">
-            <div class="rail-heading"><h3>战斗记录</h3><span class="live-text"><i></i> LIVE</span></div>
             <div id="events" class="events"><p class="empty">等待战斗开始</p></div>
+            <details class="diagnostics-box">
+              <summary>
+                <span>算法诊断</span>
+                <span id="diagnostic-count" class="diag-pill">0 异常</span>
+              </summary>
+              <div id="diagnostics" class="diagnostics"><p class="empty">暂无异常，所有算法运行在独立 Worker 中。</p></div>
+            </details>
           </section>
-
-          <details class="panel diagnostics-card">
-            <summary><span>算法诊断</span><span id="diagnostic-count" class="diagnostic-count">0</span></summary>
-            <div id="diagnostics" class="diagnostics"><p class="empty">暂无异常</p></div>
-          </details>
         </aside>
+      </div>
+    </main>
 
-        <section class="panel results-card" id="results">
-          <div class="panel-heading compact"><div class="heading-copy"><span class="eyebrow">MATCH REPORT</span><h2>赛后统计</h2></div><span id="result-state" class="result-state">尚未产生比赛结果</span></div>
-          <div id="results-content"><div class="results-empty"><span>◷</span><p>完成一场对战后，这里将展示伤害、击杀、命中率和算法稳定性。</p></div></div>
+    <main id="view-report" class="report-layout" hidden>
+      <div id="results-content" class="report-container">
+        <section class="panel report-empty">
+          <div class="empty-icon">◷</div>
+          <h2>尚未产生本场报告</h2>
+          <p>完成一场对战后，这里会展示完整排名、对敌伤害、自伤、命中率、算法耗时、战略数据与 SHA-256 版本指纹。</p>
+          <button type="button" id="empty-back-arena" class="btn-secondary">← 返回实时战场</button>
         </section>
-
-        <section class="panel algorithms-card" id="algorithms">
-          <div class="panel-heading compact"><div class="heading-copy"><span class="eyebrow">ALGORITHMS</span><h2>参赛算法</h2></div><span class="result-state">选择参赛模型</span></div>
-          <div class="algorithm-grid" id="algorithm-grid"></div>
-        </section>
-      </main>
-      <footer class="workspace-footer"><span>TANK ARENA · 本地算法对战系统</span><span>无网络请求 · 无实时模型决策</span></footer>
-    </div>
-  </div>`;
+      </div>
+      <section class="panel history-panel" id="history-panel">
+        <div class="panel-head">
+          <h2>最近对战历史</h2>
+          <span class="panel-meta">自动读取 results/live-*.json</span>
+        </div>
+        <div id="history-list" class="history-list"><p class="empty">正在读取历史记录…</p></div>
+      </section>
+    </main>
+  </div>
+`;
 
 const canvas = document.querySelector<HTMLCanvasElement>('#battle')!;
 const renderer = new BattleRenderer(canvas);
 const connection = document.querySelector<HTMLSpanElement>('#connection')!;
 const connectionText = document.querySelector<HTMLSpanElement>('#connection-text')!;
-let latestState: PublicState | null = null;
-let socket: WebSocket;
-let selectedIds = ['deepseek', 'gpt', 'grok', 'qwen'];
+const statusToast = document.querySelector<HTMLSpanElement>('#status-toast')!;
 
-function renderModels(state: PublicState): void {
-  const models = state.availableBots;
-  if (!models) return;
-  document.querySelector('#selected-count')!.textContent = `${selectedIds.length} / 4`;
-  document.querySelector('#model-list')!.innerHTML = models.map((bot) => `<button type="button" class="model-item ${selectedIds.includes(bot.id) ? 'selected' : ''}" data-model="${bot.id}" ${bot.available ? '' : 'disabled'} aria-pressed="${selectedIds.includes(bot.id)}"><i style="--model:${bot.color}"></i><span>${bot.name}</span><small>${bot.available ? (selectedIds.includes(bot.id) ? '已选' : '选择') : '待接入'}</small></button>`).join('');
-  document.querySelector('#algorithm-grid')!.innerHTML = models.map((bot) => `<article><i style="--model:${bot.color}"></i><div><strong>${bot.name}</strong></div><span>${bot.available ? (selectedIds.includes(bot.id) ? '已选择' : '可选择') : '待接入'}</span></article>`).join('');
+interface HistoryEntry {
+  file: string;
+  savedAt: number;
+  result: MatchResult;
 }
 
-document.querySelector('#model-list')!.addEventListener('click', (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-model]');
-  if (!button || button.disabled || !latestState) return;
-  const id = button.dataset.model!;
-  if (selectedIds.includes(id)) selectedIds = selectedIds.filter((item) => item !== id);
-  else if (selectedIds.length < 4) selectedIds = [...selectedIds, id];
-  else { connectionText.textContent = '请先取消一名，再选择'; return; }
-  renderModels(latestState);
-});
+let latestState: PublicState | null = null;
+let latestResult: MatchResult | null = null;
+let historyItems: HistoryEntry[] = [];
+let lastMatchConfig: { seed: number; botIds: string[]; mode: 'ffa' | 'duel'; ruleset: Ruleset } | null = null;
+let socket: WebSocket;
+let selectedIds = ['deepseek', 'gpt', 'grok', 'qwen'];
+let savedFfaIds = ['deepseek', 'gpt', 'grok', 'qwen'];
+let currentMode: 'ffa' | 'duel' = 'ffa';
+let currentRuleset: Ruleset = 'standard';
+let currentSpeed = 1;
+let configExpanded = false;
+let activeTab: 'arena' | 'report' = 'arena';
+let selectionDirty = false;
+
 let previousState: PublicState | null = null;
 let receivedAt = 0;
 let animationFrame: number | null = null;
 let lastPanelUpdate = 0;
+let toastTimer: number | undefined;
+
+function requiredBotCount(): number {
+  return currentMode === 'duel' ? 2 : 4;
+}
+
+function normalizeSelectionForMode(mode: 'ffa' | 'duel'): void {
+  if (mode === 'duel') {
+    if (selectedIds.length === 4) savedFfaIds = [...selectedIds];
+    selectedIds = selectedIds.slice(0, 2);
+  } else {
+    const pool = [...selectedIds];
+    for (const id of savedFfaIds) {
+      if (pool.length >= 4) break;
+      if (!pool.includes(id)) pool.push(id);
+    }
+    for (const bot of latestState?.availableBots ?? []) {
+      if (pool.length >= 4) break;
+      if (bot.available && !pool.includes(bot.id)) pool.push(bot.id);
+    }
+    selectedIds = pool.slice(0, 4);
+  }
+}
+
+function showToast(message: string): void {
+  statusToast.textContent = message;
+  statusToast.hidden = false;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { statusToast.hidden = true; }, 3200);
+}
+
+function setConfigExpanded(expanded: boolean): void {
+  configExpanded = expanded;
+  const body = document.querySelector<HTMLDivElement>('#config-body')!;
+  const toggle = document.querySelector<HTMLButtonElement>('#config-toggle')!;
+  const label = document.querySelector<HTMLSpanElement>('#config-toggle-label')!;
+  body.hidden = !expanded;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.classList.toggle('expanded', expanded);
+  label.textContent = expanded ? '收起配置' : '展开配置';
+}
+
+function switchTab(tab: 'arena' | 'report'): void {
+  activeTab = tab;
+  const isArena = tab === 'arena';
+  document.querySelector<HTMLElement>('#view-arena')!.hidden = !isArena;
+  document.querySelector<HTMLElement>('#view-report')!.hidden = isArena;
+  document.querySelector('#tab-arena')!.classList.toggle('active', isArena);
+  document.querySelector('#tab-report')!.classList.toggle('active', !isArena);
+  if (!isArena) void loadHistory();
+  if (isArena && latestState && animationFrame === null) {
+    animationFrame = requestAnimationFrame(renderFrame);
+  }
+}
+
+function updateConfigSummary(): void {
+  const modeLabel = currentMode === 'duel' ? '1v1 单挑' : '四车混战';
+  const rulesLabel = currentRuleset === 'strategy' ? '战略对战' : '标准对战';
+  const names = selectedIds.map((id) => latestState?.availableBots?.find((b) => b.id === id)?.name ?? id);
+  const lineup = currentMode === 'duel' ? names.join(' vs ') : names.join(' / ');
+  document.querySelector('#config-summary-text')!.textContent = `${modeLabel} · ${rulesLabel} · ${lineup || '未选模型'}`;
+}
+
+function syncSegmentedControls(): void {
+  document.querySelectorAll<HTMLButtonElement>('#mode-seg button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === currentMode);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#ruleset-seg button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.ruleset === currentRuleset);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#speed-seg button').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.speed) === currentSpeed);
+  });
+}
+
+function renderModels(state: PublicState): void {
+  const models = state.availableBots;
+  if (!models) return;
+  const limit = requiredBotCount();
+  document.querySelector('#selected-count')!.textContent = `已选 ${selectedIds.length} / ${limit}`;
+  document.querySelector('#model-hint')!.textContent = currentMode === 'duel' ? '选择 2 个不同模型进行单挑' : '选择 4 个不同模型';
+  document.querySelector('#model-list')!.innerHTML = models.map((bot) => {
+    const index = selectedIds.indexOf(bot.id);
+    const selected = index !== -1;
+    const tag = currentMode === 'duel' ? `P${index + 1}` : `#${index + 1}`;
+    const badge = !bot.available ? '待接入' : selected ? tag : '+';
+    return `<button type="button" class="model-chip ${selected ? 'selected' : ''}" data-model="${bot.id}" style="--model:${bot.color}" ${bot.available ? '' : 'disabled'} aria-pressed="${selected}">
+      <span class="chip-left"><i class="chip-dot"></i><span class="chip-name">${bot.name}</span></span>
+      <span class="chip-badge mono">${badge}</span>
+    </button>`;
+  }).join('');
+  updateConfigSummary();
+}
 
 function renderFrame(now: number): void {
   animationFrame = null;
@@ -153,7 +289,9 @@ function renderFrame(now: number): void {
   const duration = 1000 / (30 * Math.max(1, latestState.speed));
   const progress = Math.min(1, (now - receivedAt) / duration);
   renderer.draw(previousState ? interpolateState(previousState, latestState, progress) : latestState);
-  if (latestState.status === 'running' && progress < 1) animationFrame = requestAnimationFrame(renderFrame);
+  if (latestState.status === 'running' && progress < 1 && activeTab === 'arena') {
+    animationFrame = requestAnimationFrame(renderFrame);
+  }
 }
 
 function send(command: ClientCommand): void {
@@ -177,20 +315,38 @@ function connect(): void {
     const message = JSON.parse(event.data) as ServerMessage;
     if (message.type === 'state') {
       const old = latestState;
+      const modeChanged = !old || old.mode !== message.state.mode;
       previousState = old;
       latestState = message.state;
-      if (!old || JSON.stringify(old.availableBots) !== JSON.stringify(message.state.availableBots)) renderModels(message.state);
+      currentMode = message.state.mode;
+      currentRuleset = message.state.ruleset ?? 'standard';
+      currentSpeed = message.state.speed;
+      if (modeChanged) normalizeSelectionForMode(currentMode);
+      syncSegmentedControls();
+      if (!old || JSON.stringify(old.availableBots) !== JSON.stringify(message.state.availableBots) || modeChanged) {
+        renderModels(message.state);
+      } else {
+        updateConfigSummary();
+      }
       receivedAt = performance.now();
-      if (animationFrame === null) animationFrame = requestAnimationFrame(renderFrame);
-      // Scoreboards and event lists do not need to rebuild on every simulation tick.
+      if (animationFrame === null && activeTab === 'arena') animationFrame = requestAnimationFrame(renderFrame);
       if (!old || old.status !== message.state.status || message.state.tick <= old.tick || receivedAt - lastPanelUpdate >= 100) {
         updateState(message.state);
         lastPanelUpdate = receivedAt;
       }
     } else if (message.type === 'results') {
-      showResults(message.results[0]);
+      latestResult = message.results[0];
+      lastMatchConfig = {
+        seed: latestResult.seed,
+        botIds: [...latestResult.botIds],
+        mode: latestResult.mode,
+        ruleset: latestResult.ruleset,
+      };
+      document.querySelector<HTMLButtonElement>('#replay-seed')!.disabled = false;
+      showResults(latestResult);
+      void loadHistory();
     } else if (message.type === 'error') {
-      connectionText.textContent = message.message;
+      showToast(message.message);
     }
   };
 }
@@ -204,101 +360,471 @@ function shortName(name: string): string {
   return name.replace(' 测试算法', '');
 }
 
-function tankCard(tank: TankState): string {
-  const stats = latestState?.stats[tank.id];
-  return `<article class="player-card ${tank.alive ? '' : 'destroyed'}">
-    <div class="player-top"><span class="tank-avatar" style="--model:${tank.color}"><i></i></span><div class="player-name"><strong>${shortName(tank.name)}</strong><span>${tank.alive ? '作战中' : '已击毁'}</span></div><b>${tank.hp}<small>/3</small></b></div>
-    <div class="hp-pips">${[1, 2, 3].map((hp) => `<i class="${tank.hp >= hp ? 'filled' : ''}" style="--model:${tank.color}"></i>`).join('')}</div>
-    <div class="player-stats"><span>伤害 <b>${stats?.damage ?? 0}</b></span><span>击杀 <b>${stats?.kills ?? 0}</b></span></div>
-    ${latestState?.strategy ? `<div class="player-stats strategy-stats"><span>控制 <b>${stats?.controlPoints ?? 0}</b></span><span>修复 <b>${stats?.repairsCollected ?? 0}</b></span></div>` : ''}
+function tankHudCard(tank: TankState, rank: number, state: PublicState): string {
+  const stats = state.stats[tank.id];
+  const isStrategy = Boolean(state.strategy);
+  return `<article class="hud-card ${tank.alive ? '' : 'destroyed'}" style="--model:${tank.color}">
+    <div class="hud-top">
+      <div class="hud-id">
+        <span class="rank-pill mono">#${rank}</span>
+        <strong>${shortName(tank.name)}</strong>
+      </div>
+      <span class="hud-hp mono">${tank.hp}<small>/3</small></span>
+    </div>
+    <div class="hp-pips">${[1, 2, 3].map((hp) => `<i class="${tank.hp >= hp ? 'filled' : ''}"></i>`).join('')}</div>
+    <div class="hud-meta">
+      <span>伤 <b>${stats?.damage ?? 0}</b> · 杀 <b>${stats?.kills ?? 0}</b></span>
+      ${isStrategy
+        ? `<span>控 <b>${stats?.controlPoints ?? 0}</b> · 修 <b>${stats?.repairsCollected ?? 0}</b></span>`
+        : `<span>${tank.alive ? '作战中' : '已击毁'}</span>`}
+    </div>
   </article>`;
 }
 
 function updateStrategyInfo(state: PublicState): void {
   const panel = document.querySelector<HTMLDivElement>('#strategy-info')!;
-  panel.hidden = !state.strategy;
-  if (!state.strategy) { panel.innerHTML = ''; return; }
+  if (!state.strategy) {
+    const modeTitle = state.mode === 'duel' ? '1v1 单挑' : '四车自由混战';
+    panel.innerHTML = `<span class="strategy-chip muted">${modeTitle} · 标准对战</span>`;
+    return;
+  }
   const zone = state.strategy.controlZone;
   const holder = state.tanks.find((tank) => tank.id === zone.holderId);
   const progress = Math.round(zone.progressTicks / zone.ticksPerPoint * 100);
-  const zoneStatus = zone.contested ? '争夺中' : holder ? `${holder.name} · ${progress}%` : '无人占领';
-  panel.innerHTML = `<span class="strategy-zone"><i></i> 控制区 <b>${zoneStatus}</b></span>
-    ${state.strategy.repairPacks.map((pack) => `<span class="strategy-repair"><i>+</i> ${pack.id === 'west' ? '西侧' : '东侧'}修复包 <b>${pack.available ? '可拾取' : pack.nextSpawnTick === null ? '已耗尽' : `${Math.max(0, Math.ceil((pack.nextSpawnTick - state.tick) / TICK_RATE))}秒`}</b></span>`).join('')}
-    <span class="strategy-rule">独占 3 秒 +1 分 · 修复 +1 HP · 到时先比生命和对敌伤害，再比控制积分</span>`;
+  const zoneStatus = zone.contested ? '争夺中' : holder ? `${shortName(holder.name)} · ${progress}%` : '无人占领';
+  panel.innerHTML = `<span class="strategy-chip"><i class="zone-dot"></i>控制区 <b>${zoneStatus}</b></span>
+    ${state.strategy.repairPacks.map((pack) => {
+      const label = pack.id === 'west' ? '西侧修复' : '东侧修复';
+      const status = pack.available ? '可拾取' : pack.nextSpawnTick === null ? '已耗尽' : `${Math.max(0, Math.ceil((pack.nextSpawnTick - state.tick) / TICK_RATE))}s`;
+      return `<span class="strategy-chip ${pack.available ? 'ready' : ''}"><i class="repair-plus">+</i>${label} <b>${status}</b></span>`;
+    }).join('')}`;
+}
+
+function eventBadge(type: PublicState['events'][number]['type']): { label: string; cls: string } {
+  switch (type) {
+    case 'end': return { label: '胜出', cls: 'end' };
+    case 'kill': return { label: '击毁', cls: 'kill' };
+    case 'control': return { label: '占点', cls: 'control' };
+    case 'repair': return { label: '修复', cls: 'repair' };
+    default: return { label: '命中', cls: 'hit' };
+  }
+}
+
+function renderScoreboard(state: PublicState): void {
+  const strip = document.querySelector<HTMLDivElement>('#scoreboard')!;
+  const previewMode = state.status === 'idle' || (state.status === 'finished' && selectionDirty);
+
+  if (previewMode) {
+    const slots = requiredBotCount();
+    strip.classList.toggle('duel', slots === 2);
+    const isStrategy = currentRuleset === 'strategy';
+    strip.innerHTML = Array.from({ length: slots }, (_, index) => {
+      const id = selectedIds[index];
+      const tag = slots === 2 ? `P${index + 1}` : `#${index + 1}`;
+      const bot = id ? state.availableBots?.find((item) => item.id === id) : undefined;
+      if (!bot) {
+        return `<article class="hud-card placeholder">
+          <div class="hud-top">
+            <div class="hud-id">
+              <span class="rank-pill mono">${tag}</span>
+              <strong>待选择模型</strong>
+            </div>
+            <span class="hud-hp mono">—</span>
+          </div>
+          <div class="hp-pips"><i></i><i></i><i></i></div>
+          <div class="hud-meta"><span>请在上方点击模型加入</span><span>未就绪</span></div>
+        </article>`;
+      }
+      return `<article class="hud-card" style="--model:${bot.color}">
+        <div class="hud-top">
+          <div class="hud-id">
+            <span class="rank-pill mono">${tag}</span>
+            <strong>${shortName(bot.name)}</strong>
+          </div>
+          <span class="hud-hp mono">3<small>/3</small></span>
+        </div>
+        <div class="hp-pips"><i class="filled"></i><i class="filled"></i><i class="filled"></i></div>
+        <div class="hud-meta">
+          <span>伤 <b>0</b> · 杀 <b>0</b></span>
+          ${isStrategy ? '<span>控 <b>0</b> · 修 <b>0</b></span>' : '<span>准备就绪</span>'}
+        </div>
+      </article>`;
+    }).join('');
+    return;
+  }
+
+  const ranked = [...state.tanks].sort((a, b) =>
+    Number(b.alive) - Number(a.alive) ||
+    b.hp - a.hp ||
+    state.stats[b.id].damage - state.stats[a.id].damage ||
+    (state.stats[b.id].controlPoints ?? 0) - (state.stats[a.id].controlPoints ?? 0) ||
+    state.stats[b.id].kills - state.stats[a.id].kills,
+  );
+  strip.classList.toggle('duel', state.tanks.length === 2);
+  strip.innerHTML = ranked.map((tank, index) => tankHudCard(tank, index + 1, state)).join('');
 }
 
 function updateState(state: PublicState): void {
-  document.querySelector('#scoreboard')!.innerHTML = state.tanks.map(tankCard).join('');
+  if (state.status === 'running') selectionDirty = false;
+  if (state.tick > 0 || lastMatchConfig) {
+    document.querySelector<HTMLButtonElement>('#replay-seed')!.disabled = false;
+  }
+  renderScoreboard(state);
+
   document.querySelector('#tick')!.textContent = String(state.tick);
   document.querySelector('#time')!.innerHTML = `${formatTime(state.elapsed)} <small>/ ${formatTime(state.duration)}</small>`;
-  document.querySelector('#alive')!.innerHTML = `${state.tanks.filter((tank) => tank.alive).length} <small>/ ${state.tanks.length}</small>`;
-  document.querySelector('#alive-pill')!.textContent = `${state.tanks.filter((tank) => tank.alive).length} ALIVE`;
+  const aliveCount = state.tanks.filter((tank) => tank.alive).length;
+  document.querySelector('#alive')!.innerHTML = `${aliveCount} <small>/ ${state.tanks.length} 存活</small>`;
   document.querySelector<HTMLSpanElement>('#match-progress')!.style.width = `${Math.min(100, state.elapsed / state.duration * 100)}%`;
-  document.querySelector('#top-seed')!.textContent = String(state.seed);
-  document.querySelector<HTMLSelectElement>('#mode')!.value = state.mode;
-  document.querySelector<HTMLSelectElement>('#ruleset')!.value = state.ruleset ?? 'standard';
-  document.querySelector<HTMLSelectElement>('#speed')!.value = String(state.speed);
-  document.querySelector('#battle-title')!.textContent = state.mode === 'duel' ? `${state.tanks.map((tank) => tank.name).join(' vs ')} 单挑` : '四模型实时混战';
+
   const phase = document.querySelector('#phase')!;
-  phase.textContent = { idle: '等待开始', running: '战斗中', paused: '已暂停', finished: '比赛结束' }[state.status];
-  phase.className = `status-badge ${state.status}`;
+  const phaseLabel = { idle: '等待开始', running: '战斗中', paused: '已暂停', finished: '比赛结束' }[state.status];
+  phase.innerHTML = `<i></i>${phaseLabel}`;
+  phase.className = `phase-tag ${state.status}`;
+
+  const pauseBtn = document.querySelector<HTMLButtonElement>('#pause-toggle')!;
+  if (state.status === 'running') {
+    pauseBtn.disabled = false;
+    pauseBtn.innerHTML = '<span>Ⅱ</span> 暂停';
+  } else if (state.status === 'paused') {
+    pauseBtn.disabled = false;
+    pauseBtn.innerHTML = '<span>▷</span> 继续';
+  } else {
+    pauseBtn.disabled = true;
+    pauseBtn.innerHTML = '<span>Ⅱ</span> 暂停';
+  }
 
   updateStrategyInfo(state);
-  const ranked = [...state.tanks].sort((a, b) => Number(b.alive) - Number(a.alive) || b.hp - a.hp || state.stats[b.id].damage - state.stats[a.id].damage || (state.stats[b.id].controlPoints ?? 0) - (state.stats[a.id].controlPoints ?? 0) || state.stats[b.id].kills - state.stats[a.id].kills);
-  document.querySelector('#leader')!.textContent = ranked[0] ? shortName(ranked[0].name) : '—';
-  document.querySelector('#leaderboard')!.innerHTML = ranked.map((tank, index) => `<div class="rank-row ${tank.alive ? '' : 'out'}"><span class="rank-number">${String(index + 1).padStart(2, '0')}</span><i style="--model:${tank.color}"></i><div><strong>${shortName(tank.name)}</strong><small>${tank.alive ? `${tank.hp} HP` : '已击毁'} · ${state.stats[tank.id].damage} 伤害</small></div><b>${state.stats[tank.id].kills}<small> 击杀</small></b></div>`).join('');
 
-  const events = state.events.filter((event) => event.type !== 'shot').slice(-10).reverse();
+  const events = state.events.filter((event) => event.type !== 'shot').slice(-18).reverse();
   document.querySelector('#events')!.innerHTML = events.length
-    ? events.map((event) => `<p class="${event.type}"><time>${formatTime(event.tick / 30)}</time><span>${event.message}</span></p>`).join('')
+    ? events.map((event) => {
+        const badge = eventBadge(event.type);
+        return `<div class="event-row"><time class="mono">${formatTime(event.tick / 30)}</time><span class="event-tag ${badge.cls}">${badge.label}</span><span class="event-msg">${event.message}</span></div>`;
+      }).join('')
     : '<p class="empty">等待战斗开始</p>';
+
   const errors = Object.entries(state.errors);
-  document.querySelector('#diagnostic-count')!.textContent = String(errors.length);
+  const diagPill = document.querySelector('#diagnostic-count')!;
+  diagPill.textContent = `${errors.length} 异常`;
+  diagPill.classList.toggle('has-error', errors.length > 0);
   document.querySelector('#diagnostics')!.innerHTML = errors.length
-    ? errors.map(([id, error]) => `<p><strong>${id}</strong><span>${error}</span></p>`).join('')
-    : '<p class="empty">暂无异常</p>';
+    ? errors.map(([id, error]) => `<p class="diag-item"><strong>${id}</strong><span>${error}</span></p>`).join('')
+    : '<p class="empty">暂无异常，所有算法运行在独立 Worker 中。</p>';
 }
 
-function showResults(result: import('../shared/types').MatchResult): void {
+function botMeta(id: string): { name: string; color: string } {
+  const fromCatalog = latestState?.availableBots?.find((item) => item.id === id);
+  if (fromCatalog) return { name: shortName(fromCatalog.name), color: fromCatalog.color };
+  const fromTanks = latestState?.tanks.find((item) => item.id === id);
+  if (fromTanks) return { name: shortName(fromTanks.name), color: fromTanks.color };
+  return { name: id, color: '#94a3b8' };
+}
+
+function replayMatch(config: { seed: number; botIds: string[]; mode: 'ffa' | 'duel'; ruleset: Ruleset }): void {
+  currentMode = config.mode;
+  currentRuleset = config.ruleset;
+  selectedIds = [...config.botIds];
+  if (config.mode === 'ffa' && selectedIds.length === 4) savedFfaIds = [...selectedIds];
+  selectionDirty = false;
+  syncSegmentedControls();
+  if (latestState) {
+    renderModels(latestState);
+    renderScoreboard(latestState);
+  }
+  send({ type: 'mode', mode: config.mode });
+  send({ type: 'ruleset', ruleset: config.ruleset });
+  send({ type: 'start', seed: config.seed, botIds: config.botIds });
+  setConfigExpanded(false);
+  switchTab('arena');
+}
+
+async function loadHistory(): Promise<void> {
+  const listEl = document.querySelector<HTMLDivElement>('#history-list');
+  if (!listEl) return;
+  try {
+    const response = await fetch('/api/history');
+    if (!response.ok) throw new Error('Failed to load history');
+    const data = await response.json() as { items: HistoryEntry[] };
+    historyItems = data.items ?? [];
+    if (!historyItems.length) {
+      listEl.innerHTML = '<p class="empty">暂无网页对战历史记录</p>';
+      return;
+    }
+    listEl.innerHTML = historyItems.map((entry, index) => {
+      const r = entry.result;
+      const winner = r.winnerId ? botMeta(r.winnerId) : null;
+      const timeStr = new Date(entry.savedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      const lineup = r.botIds.map((id) => botMeta(id).name).join(' · ');
+      return `<div class="history-row">
+        <div class="history-main">
+          <span class="history-winner">${winner ? `<i class="table-dot" style="--model:${winner.color}"></i><strong>${winner.name}</strong>` : '<strong>平局</strong>'}</span>
+          <span class="history-tags">${r.mode === 'duel' ? '1v1' : '4车'} · ${r.ruleset === 'strategy' ? '战略' : '标准'}</span>
+          <span class="history-lineup">${lineup}</span>
+        </div>
+        <div class="history-actions">
+          <span class="history-meta mono">${r.durationSeconds.toFixed(1)}s · ${timeStr}</span>
+          <button type="button" class="btn-ghost history-view" data-index="${index}">查看</button>
+          <button type="button" class="btn-secondary history-replay" data-index="${index}">复盘重赛</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch {
+    listEl.innerHTML = '<p class="empty">暂时无法读取历史记录</p>';
+  }
+}
+
+function showResults(result: MatchResult, markFresh = true): void {
   const { stats, ranking } = result;
-  const winner = latestState?.tanks.find((tank) => tank.id === result.winnerId);
+  const winner = result.winnerId ? botMeta(result.winnerId) : null;
   const strategic = result.ruleset === 'strategy';
-  document.querySelector('#result-state')!.textContent = '比赛已结束';
-  document.querySelector('#results-content')!.innerHTML = `<div class="result-summary"><span class="trophy">◆</span><div><small>WINNER</small><strong>${winner?.name ?? '平局'}</strong></div><span class="result-seed">${strategic ? '战略对战' : '标准对战'} · SEED ${result.seed} · 峰值子弹 ${result.peakBullets}</span></div><div class="table-wrap"><table>
-    <thead><tr><th>排名</th><th>算法</th><th>存活</th><th>对敌伤害</th><th>承受</th><th>自伤</th><th>击杀</th><th>自毁</th>${strategic ? '<th>控制积分</th><th>修复包</th>' : ''}<th>移动距离</th><th>受阻秒数</th><th>命中率</th><th>平均耗时</th><th>超时</th><th>非法</th></tr></thead>
-    <tbody>${ranking.map((id, index) => {
-      const item = stats[id];
-      const tank = latestState?.tanks.find((candidate) => candidate.id === id);
-      return `<tr><td>${String(index + 1).padStart(2, '0')}</td><td><i class="table-dot" style="--model:${tank?.color ?? '#94a3b8'}"></i>${tank?.name ?? id}</td><td>${item.survivedSeconds.toFixed(1)}s</td><td>${item.damage}</td><td>${item.damageTaken}</td><td>${item.selfDamage}</td><td>${item.kills}</td><td>${item.selfDestructs}</td>${strategic ? `<td>${item.controlPoints}</td><td>${item.repairsCollected}</td>` : ''}<td>${item.distanceTravelled.toFixed(0)}</td><td>${(item.blockedMoveTicks / 30).toFixed(1)}s</td><td>${item.shots ? (item.hits / item.shots * 100).toFixed(1) : '0.0'}%</td><td>${item.averageExecutionMs.toFixed(2)}ms</td><td>${item.timeouts}</td><td>${item.invalidActions}</td></tr>`;
-    }).join('')}</tbody></table></div><details class="match-timeline"><summary>查看对战时间线与版本</summary><p>模式：${result.provenance?.mode === 'live' ? '实时观战' : '批量评测'} · 规则指纹：${result.provenance?.rulesHash.slice(0, 12) ?? '未记录'}</p>${Object.entries(result.provenance?.algorithmHashes ?? {}).map(([id, hash]) => `<p>${id}：${hash.slice(0, 12)}</p>`).join('')}${result.timeline.map((event) => `<p>${formatTime(event.tick / 30)} ${event.message}</p>`).join('')}</details>`;
+  const modeLabel = result.mode === 'duel' ? '1v1 单挑' : '四车混战';
+  const winnerColor = winner?.color ?? '#64748b';
+
+  if (markFresh) {
+    document.querySelector<HTMLElement>('#report-badge')!.hidden = false;
+    document.querySelector<HTMLButtonElement>('#goto-report')!.hidden = false;
+  }
+
+  document.querySelector('#results-content')!.innerHTML = `
+    <section class="panel report-hero">
+      <div class="hero-left">
+        <span class="winner-badge" style="background:${winnerColor}">${winner ? '1' : '='}</span>
+        <div>
+          <div class="hero-sub">本场胜者 · ${strategic ? '战略对战' : '标准对战'} · ${modeLabel}</div>
+          <div class="hero-title">${winner ? winner.name : '平局'}</div>
+        </div>
+      </div>
+      <div class="hero-right">
+        <span class="hero-stat mono"><small>用时</small><strong>${result.durationSeconds.toFixed(1)}s</strong></span>
+        <span class="hero-stat mono"><small>峰值子弹</small><strong>${result.peakBullets}</strong></span>
+        <span class="hero-stat mono"><small>SEED</small><strong>${result.seed}</strong></span>
+        <button type="button" id="report-replay" class="btn-primary">⟲ 复盘重赛</button>
+        <button type="button" id="report-back-arena" class="btn-secondary">← 返回战场</button>
+      </div>
+    </section>
+
+    <section class="panel report-table-panel">
+      <div class="panel-head">
+        <h2>详细对战数据</h2>
+        <span class="panel-meta mono">模式：${result.provenance?.mode === 'live' ? '实时观战' : '批量评测'} · 规则指纹 ${result.provenance?.rulesHash.slice(0, 12) ?? '未记录'}</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>排名</th><th>模型</th><th>存活</th><th>对敌伤害</th><th>承受</th><th>自伤</th><th>击杀</th><th>自毁</th>
+              ${strategic ? '<th>控制积分</th><th>修复包</th>' : ''}
+              <th>移动距离</th><th>受阻秒数</th><th>命中率</th><th>平均耗时</th><th>超时 / 非法</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ranking.map((id, index) => {
+              const item = stats[id];
+              const meta = botMeta(id);
+              return `<tr>
+                <td class="mono">${String(index + 1).padStart(2, '0')}</td>
+                <td class="model-cell"><i class="table-dot" style="--model:${meta.color}"></i><strong>${meta.name}</strong></td>
+                <td class="mono">${item.survivedSeconds.toFixed(1)}s</td>
+                <td class="mono"><b>${item.damage}</b></td>
+                <td class="mono">${item.damageTaken}</td>
+                <td class="mono">${item.selfDamage}</td>
+                <td class="mono">${item.kills}</td>
+                <td class="mono">${item.selfDestructs}</td>
+                ${strategic ? `<td class="mono">${item.controlPoints}</td><td class="mono">${item.repairsCollected}</td>` : ''}
+                <td class="mono">${item.distanceTravelled.toFixed(0)}</td>
+                <td class="mono">${(item.blockedMoveTicks / 30).toFixed(1)}s</td>
+                <td class="mono">${item.shots ? (item.hits / item.shots * 100).toFixed(1) : '0.0'}%</td>
+                <td class="mono">${item.averageExecutionMs.toFixed(2)}ms</td>
+                <td class="mono">${item.timeouts} / ${item.invalidActions}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel report-meta-grid">
+      <div class="meta-block">
+        <h3>参赛算法版本指纹（SHA-256）</h3>
+        <div class="hash-grid mono">
+          ${Object.entries(result.provenance?.algorithmHashes ?? {}).map(([id, hash]) =>
+            `<div class="hash-item"><span>${id}</span><span>${hash.slice(0, 12)}</span></div>`,
+          ).join('')}
+        </div>
+      </div>
+      <div class="meta-block">
+        <h3>关键时间线</h3>
+        <div class="timeline-list mono">
+          ${result.timeline.length
+            ? result.timeline.map((event) => `<div><span>${formatTime(event.tick / 30)}</span> ${event.message}</div>`).join('')
+            : '<div class="empty">无关键事件</div>'}
+        </div>
+      </div>
+    </section>
+  `;
+
+  document.querySelector('#report-back-arena')?.addEventListener('click', () => switchTab('arena'));
+  document.querySelector('#report-replay')?.addEventListener('click', () => replayMatch({
+    seed: result.seed,
+    botIds: [...result.botIds],
+    mode: result.mode,
+    ruleset: result.ruleset,
+  }));
 }
 
-function clearResultsPanel(status = '尚未产生比赛结果'): void {
-  document.querySelector('#result-state')!.textContent = status;
-  document.querySelector('#results-content')!.innerHTML = '<div class="results-empty"><span>◷</span><p>完成一场对战后，这里将展示伤害、击杀、命中率和算法稳定性。</p></div>';
+function clearResultsPanel(): void {
+  latestResult = null;
+  document.querySelector<HTMLElement>('#report-badge')!.hidden = true;
+  document.querySelector<HTMLButtonElement>('#goto-report')!.hidden = true;
+  document.querySelector('#results-content')!.innerHTML = `
+    <section class="panel report-empty">
+      <div class="empty-icon">◷</div>
+      <h2>尚未产生本场报告</h2>
+      <p>完成一场对战后，这里会展示完整排名、对敌伤害、自伤、命中率、算法耗时、战略数据与 SHA-256 版本指纹。</p>
+      <button type="button" id="empty-back-arena" class="btn-secondary">← 返回实时战场</button>
+    </section>
+  `;
+  document.querySelector('#empty-back-arena')?.addEventListener('click', () => switchTab('arena'));
 }
+
+// Event Listeners
+document.querySelector('#tab-arena')!.addEventListener('click', () => switchTab('arena'));
+document.querySelector('#tab-report')!.addEventListener('click', () => switchTab('report'));
+document.querySelector('#goto-report')!.addEventListener('click', () => switchTab('report'));
+document.querySelector('#empty-back-arena')?.addEventListener('click', () => switchTab('arena'));
+
+document.querySelector('#config-toggle')!.addEventListener('click', () => setConfigExpanded(!configExpanded));
+
+document.querySelector('#model-list')!.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-model]');
+  if (!button || button.disabled || !latestState) return;
+  const id = button.dataset.model!;
+  const limit = requiredBotCount();
+  if (selectedIds.includes(id)) {
+    selectedIds = selectedIds.filter((item) => item !== id);
+  } else if (selectedIds.length < limit) {
+    selectedIds = [...selectedIds, id];
+  } else {
+    showToast(`已选满 ${limit} 个模型，请先取消一个`);
+    return;
+  }
+  if (currentMode === 'ffa' && selectedIds.length === 4) savedFfaIds = [...selectedIds];
+  selectionDirty = true;
+  renderModels(latestState);
+  renderScoreboard(latestState);
+});
+
+document.querySelector('#mode-seg')!.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-mode]');
+  if (!button) return;
+  const next = button.dataset.mode as 'ffa' | 'duel';
+  if (next === currentMode) return;
+  currentMode = next;
+  normalizeSelectionForMode(next);
+  selectionDirty = true;
+  syncSegmentedControls();
+  if (latestState) {
+    renderModels(latestState);
+    renderScoreboard(latestState);
+  }
+  send({ type: 'mode', mode: next });
+  clearResultsPanel();
+});
+
+document.querySelector('#ruleset-seg')!.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-ruleset]');
+  if (!button) return;
+  const next = button.dataset.ruleset as Ruleset;
+  if (next === currentRuleset) return;
+  currentRuleset = next;
+  syncSegmentedControls();
+  updateConfigSummary();
+  if (latestState) renderScoreboard(latestState);
+  send({ type: 'ruleset', ruleset: next });
+  clearResultsPanel();
+});
+
+document.querySelector('#speed-seg')!.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-speed]');
+  if (!button) return;
+  const next = Number(button.dataset.speed);
+  currentSpeed = next;
+  syncSegmentedControls();
+  send({ type: 'speed', speed: next });
+});
 
 document.querySelector('#start')!.addEventListener('click', () => {
-  if (selectedIds.length !== 4) { connectionText.textContent = '请选择 4 个参赛模型'; return; }
-  send({ type: 'mode', mode: document.querySelector<HTMLSelectElement>('#mode')!.value as 'ffa' | 'duel' });
-  send({ type: 'ruleset', ruleset: document.querySelector<HTMLSelectElement>('#ruleset')!.value as Ruleset });
-  const seed = document.querySelector<HTMLInputElement>('#seed')!.value;
-  send(seed === '' ? { type: 'start', botIds: selectedIds } : { type: 'start', seed: Number(seed), botIds: selectedIds });
-  clearResultsPanel('比赛进行中');
+  const limit = requiredBotCount();
+  if (selectedIds.length !== limit) {
+    setConfigExpanded(true);
+    showToast(`请先选择 ${limit} 个不同的参赛模型`);
+    return;
+  }
+  selectionDirty = false;
+  send({ type: 'mode', mode: currentMode });
+  send({ type: 'ruleset', ruleset: currentRuleset });
+  send({ type: 'start', botIds: selectedIds });
+  clearResultsPanel();
+  setConfigExpanded(false);
+  switchTab('arena');
 });
-document.querySelector('#pause')!.addEventListener('click', () => send({ type: 'pause' }));
-document.querySelector('#resume')!.addEventListener('click', () => send({ type: 'resume' }));
+
+document.querySelector('#pause-toggle')!.addEventListener('click', () => {
+  if (latestState?.status === 'running') send({ type: 'pause' });
+  else if (latestState?.status === 'paused') send({ type: 'resume' });
+});
+
 document.querySelector('#reset')!.addEventListener('click', () => {
   send({ type: 'reset' });
   clearResultsPanel();
 });
-document.querySelector('#speed')!.addEventListener('change', (event) => send({ type: 'speed', speed: Number((event.target as HTMLSelectElement).value) }));
-document.querySelector('#mode')!.addEventListener('change', (event) => {
-  send({ type: 'mode', mode: (event.target as HTMLSelectElement).value as 'ffa' | 'duel' });
-  clearResultsPanel();
+
+document.querySelector('#replay-seed')!.addEventListener('click', () => {
+  if (lastMatchConfig) {
+    replayMatch(lastMatchConfig);
+  } else if (latestState) {
+    replayMatch({
+      seed: latestState.seed,
+      botIds: latestState.tanks.map((tank) => tank.id),
+      mode: latestState.mode,
+      ruleset: latestState.ruleset ?? 'standard',
+    });
+  }
 });
-document.querySelector('#ruleset')!.addEventListener('change', (event) => {
-  send({ type: 'ruleset', ruleset: (event.target as HTMLSelectElement).value as Ruleset });
-  clearResultsPanel();
+
+document.querySelector('#trail-toggle')!.addEventListener('click', (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  renderer.showBulletTrails = !renderer.showBulletTrails;
+  button.classList.toggle('toggle-active', renderer.showBulletTrails);
+  button.setAttribute('aria-pressed', String(renderer.showBulletTrails));
+  if (latestState) renderer.draw(latestState);
 });
+
+document.querySelector('#history-list')!.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const viewBtn = target.closest<HTMLButtonElement>('.history-view');
+  if (viewBtn) {
+    const item = historyItems[Number(viewBtn.dataset.index)];
+    if (item) {
+      showResults(item.result, false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    return;
+  }
+  const replayBtn = target.closest<HTMLButtonElement>('.history-replay');
+  if (replayBtn) {
+    const item = historyItems[Number(replayBtn.dataset.index)];
+    if (item) {
+      replayMatch({
+        seed: item.result.seed,
+        botIds: [...item.result.botIds],
+        mode: item.result.mode,
+        ruleset: item.result.ruleset,
+      });
+    }
+  }
+});
+
 connect();
+void loadHistory();

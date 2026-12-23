@@ -54,7 +54,11 @@ export class Arena {
     switch (command.type) {
       case 'start': {
         const ids = command.botIds ?? this.selectedBots.map((bot) => bot.id);
-        if (!Array.isArray(ids) || ids.length !== 4 || new Set(ids).size !== 4) throw new Error('请选择 4 个不同的参赛模型');
+        const required = this.mode === 'duel' ? 2 : 4;
+        const validCount = this.mode === 'duel' ? (ids.length === 2 || ids.length === 4) : ids.length === 4;
+        if (!Array.isArray(ids) || !validCount || new Set(ids).size !== ids.length) {
+          throw new Error(this.mode === 'duel' ? '1v1 模式请选择 2 个不同的参赛模型' : `请选择 ${required} 个不同的参赛模型`);
+        }
         const selected = ids.map((id) => BOT_CATALOG.find((bot) => bot.id === id));
         if (selected.some((bot) => !bot || !existsSync(fileURLToPath(new URL(`../../bots/${bot.file}`, import.meta.url))))) throw new Error('所选模型的算法文件不存在');
         const bots = selected as typeof BOTS;
@@ -66,7 +70,7 @@ export class Arena {
         this.pool = nextPool;
         this.matchProvenance = provenance(nextPool, 'live');
         this.selectedBots = bots;
-        this.engine = new MatchEngine(bots, command.seed ?? randomInt(0, 0x100000000), this.mode, 0, this.ruleset);
+        this.engine = new MatchEngine(activeBots, command.seed ?? randomInt(0, 0x100000000), this.mode, 0, this.ruleset);
         this.engine.status = 'running';
         this.matchToken++;
         this.lastTime = performance.now();
@@ -110,7 +114,13 @@ export class Arena {
         if (command.mode === 'ffa' || command.mode === 'duel') {
           this.stopTimer();
           this.mode = command.mode;
-          this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode, 0, this.ruleset);
+          if (this.mode === 'ffa' && this.selectedBots.length < 4) {
+            const existing = new Set(this.selectedBots.map((bot) => bot.id));
+            const fillers = BOT_CATALOG.filter((bot) => !existing.has(bot.id) && existsSync(fileURLToPath(new URL(`../../bots/${bot.file}`, import.meta.url))));
+            this.selectedBots = [...this.selectedBots, ...fillers].slice(0, 4);
+          }
+          const previewBots = this.mode === 'duel' ? this.selectedBots.slice(0, 2) : this.selectedBots;
+          this.engine = new MatchEngine(previewBots, this.engine.seed, this.mode, 0, this.ruleset);
           this.emitState();
         }
         break;
@@ -142,7 +152,7 @@ export class Arena {
     const engine = this.engine;
     const token = this.matchToken;
     if (!pool) return;
-    const observations = engine.tanks.map((tank) => ({ tank, observation: engine.observationFor(tank.id) }));
+    const observations = engine.tanks.filter((tank) => tank.alive).map((tank) => ({ tank, observation: engine.observationFor(tank.id) }));
     // Workers run independently; physics never awaits a decision or the whole group.
     for (const { tank, observation } of observations) {
       void pool.decide(tank.id, observation).then((result) => {

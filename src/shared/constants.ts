@@ -15,6 +15,7 @@ export const BULLET_SPEED = 300;
 export const BULLET_RADIUS = 3;
 export const FIRE_COOLDOWN = 0.6;
 export const DECISION_TIMEOUT_MS = 20;
+export const BATCH_HARD_TIMEOUT_MS = 100;
 export const CONTROL_ZONE = { x: 480, y: 200, radius: 42, ticksPerPoint: 3 * TICK_RATE } as const;
 export const REPAIR_PADS = [
   { id: 'west', x: 120, y: 245 },

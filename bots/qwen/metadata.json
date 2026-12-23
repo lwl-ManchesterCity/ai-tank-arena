@@ -1,9 +1,9 @@
 {
   "id": "qwen",
-  "name": "Qwen 测试算法",
+  "name": "Qwen",
   "modelId": null,
-  "source": "builtin-test",
-  "promptVersion": null,
+  "source": "external-model",
+  "sha256Prefix": "995df7d43fa2",
   "validated": true,
-  "note": "Deterministic local test algorithm; no real model was called."
+  "note": "Model-authored algorithm with v2.0 strategy support; exact model version pending user confirmation. Refer to match provenance SHA-256."
 }
