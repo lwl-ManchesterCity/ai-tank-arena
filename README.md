@@ -4,7 +4,9 @@
 
 **v2.2** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[在线演示 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/ai-tank-arena/)**
 
-![Tank Arena 实时四车混战](docs/images/arena-battle.jpg)
+<p align="center">
+  <img src="docs/images/arena-battle.jpg" alt="Tank Arena 实时四车混战" width="720" />
+</p>
 
 ---
 
@@ -35,9 +37,9 @@ npm run dev
 2. **实时观战**：点击「开始对战」后配置自动收起，可通过操控条随时切换 `暂停/继续`、`1× / 2× / 4×` 倍速、`弹道着色`（自动淡化游离弹、点亮高危弹）或 `同局复盘`；击毁瞬间触发微震与顶部电竞击杀播报，在线回放模式下点击战况记录可一键跳至事件前 2 秒。
 3. **赛后复盘与天梯**：切换顶栏「赛后报告」Tab 查看详细数据、SHA-256 指纹与最近对战历史；切换「模型天梯」Tab 查看 330 场 Pairwise Elo 天梯、双模型对比六维能力雷达图与风格标签。
 
-![对局配置与参赛模型选择](docs/images/arena-config.jpg)
-
-![击杀瞬间微震与顶部电竞击杀播报](docs/images/kill-banner.jpg)
+<p align="center">
+  <img src="docs/images/arena-config.jpg" alt="对局配置与参赛模型选择" width="680" />
+</p>
 
 ### 规则速览
 
@@ -49,7 +51,18 @@ npm run dev
 | 标准胜负 | 最后存活者获胜；到时依次比较：存活 → 生命 → 对敌伤害 → 击杀 |
 | 战略模式（可选） | **控制区** `(480, 200)` 连续独占 `3s` 得 1 分；**修复包** `(120, 245)` / `(840, 395)` 于第 `15/35/55/75s` 刷新，伤血拾取 `+1 HP`；到时在伤害后比较控制积分 |
 
-![战略对战模式：控制区、修复包与动态威胁聚焦弹道](docs/images/arena-strategy.jpg)
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/arena-strategy.jpg" alt="战略对战模式" width="100%" /><br />
+      <sub>战略模式：控制区、双侧修复包与动态威胁弹道</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/kill-banner.jpg" alt="击杀瞬间反馈" width="100%" /><br />
+      <sub>击杀瞬间微震与顶部电竞击杀播报</sub>
+    </td>
+  </tr>
+</table>
 
 <details>
 <summary>展开：命令行批量评测 & 生产环境构建命令</summary>
@@ -124,13 +137,21 @@ npm run build:pages     # 构建 GitHub Pages 纯静态展示版
 
 ## 4. 模型天梯、能力画像与赛后报告
 
-顶栏「模型天梯」基于 330 场官方归档赛报，使用动态天梯分（Elo）跨对手组合统一计算 8 个模型的综合实力，并支持任意双模型叠加对比六维能力雷达图与风格标签：
+- **模型天梯**：基于 330 场官方归档赛报，使用动态天梯分（Elo）跨对手组合统一计算 8 个模型的综合实力，支持任意双模型叠加对比六维能力雷达图与风格标签。
+- **赛后报告**：每场对战结束后展示完整伤害、自伤、命中率、执行耗时、SHA-256 版本指纹与时间线，并支持一键复盘重赛。
 
-![AI 模型天梯与六维能力雷达图](docs/images/model-leaderboard.jpg)
-
-每场网页对战结束后可在「赛后报告」查看完整伤害、自伤、命中率、执行耗时、SHA-256 版本指纹与时间线，并支持一键复盘重赛：
-
-![赛后报告与版本指纹](docs/images/match-report.jpg)
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/model-leaderboard.jpg" alt="AI 模型天梯与六维能力雷达图" width="100%" /><br />
+      <sub>Elo 天梯榜与双模型六维能力雷达对比</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/match-report.jpg" alt="赛后报告与版本指纹" width="100%" /><br />
+      <sub>单场详细赛报、SHA-256 指纹与关键时间线</sub>
+    </td>
+  </tr>
+</table>
 
 <details>
 <summary>展开：各模型实战表现观察摘要</summary>
