@@ -3,7 +3,7 @@
 交接日期：2026-12-23  
 交接方向：Codex → Antigravity / Gemini  
 项目负责人：用户  
-当前已发布版本：v2.1（npm 版本 `2.1.0`）
+当前已发布版本：v2.2（npm 版本 `2.2.0`）
 
 ## 1. 项目定位与用户意图
 
@@ -285,3 +285,22 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 
 - 按用户安排验证新版 GLM 并接入 Claude，同时将 `npm run validate:bots` 扩展至校验全部已注册模型。
 - 待其余模型完成 v2.0 战略适配后，开展新一轮统一标准/战略排行评测。
+
+## 10. v2.2 迭代记录（Antigravity / Gemini 更新，2026-12-23）
+
+### 已完成功能
+
+1. **多维能力画像与 Elo 天梯**（`src/shared/analytics.ts`、`src/client/leaderboard.ts`、`src/engine/match.ts`）
+   - 引擎新增 `BulletState.bounces`、`ricochetHits`（反弹命中）与 `clutchKills`（1 HP 残血反杀）统计。
+   - 实现 Pairwise Elo 天梯评分、避弹效率、六维能力雷达（火力输出、生存避弹、反弹几何、战略机动、风控防自伤、代码效率）与自动风格标签。
+   - 前端新增「模型天梯」Tab，统一展示 330 场官方赛报总榜，支持点击任意模型查看画像及双模型 SVG 雷达叠加对比（一屏完整展示无横向滚动）。
+
+2. **GitHub Pages 零门槛静态回放与自动部署**（`src/shared/replay.ts`、`src/client/replay-player.ts`、`scripts/export-showcase.ts`、`.github/workflows/pages.yml`）
+   - 录制 3 场精选实战回放并按需拆分至 `public/showcase/replays/`，公开天梯数据导出至 `public/showcase/leaderboard.json`。
+   - `npm run build:pages` 构建纯前端静态展示版，零后端即可在浏览器 60fps 播放精选回放与查看模型天梯。
+   - 同步更新 `README.md`（补充 5 张最新 UI 截图与在线 Demo 链接）、`package.json` / `package-lock.json`（`2.2.0`）。
+
+### 验证状态
+
+- `npm run build`、`npm run build:pages`、`npm test`（9 个测试文件、65/65 全绿）全部通过。
+- `bots/glm4/bot.js`、`bots/claude/` 及各模型历史备份继续保持未提交原样。
