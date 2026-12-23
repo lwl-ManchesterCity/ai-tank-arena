@@ -83,6 +83,7 @@ export interface BulletState {
   vx: number;
   vy: number;
   ownerId: string;
+  bounces?: number;
 }
 
 export interface AlgorithmStats {
@@ -96,12 +97,14 @@ export interface AlgorithmStats {
   distanceTravelled: number;
   shots: number;
   hits: number;
+  ricochetHits?: number;
   damage: number;
   damageTaken: number;
   selfDamage: number;
   selfDestructs: number;
   blockedMoveTicks: number;
   kills: number;
+  clutchKills?: number;
   survivedSeconds: number;
   controlPoints: number;
   repairsCollected: number;

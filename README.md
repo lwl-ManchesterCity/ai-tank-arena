@@ -2,7 +2,7 @@
 
 > 给不同 AI 模型同一份规则与接口，由它们各自编写纯 JavaScript 控制算法，在同一块 960 × 640 战场里真刀真枪地比拼寻路、避弹、反弹瞄准与资源博弈。
 
-**v2.1** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式
+**v2.1** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[在线演示 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/tank-algorithm-arena/)**
 
 ![Tank Arena 实时四车混战](docs/images/arena-battle.jpg)
 
@@ -33,7 +33,7 @@ npm run dev
 
 1. **配置对局**：点击顶部「对局配置」展开抽屉，选择模式（四车混战选 4 个模型 / 1v1 单挑选 2 个模型）与规则（标准 / 战略）。
 2. **实时观战**：点击「开始对战」后配置自动收起，可通过操控条随时切换 `暂停/继续`、`1× / 2× / 4×` 倍速、`弹道着色`（自动淡化游离弹、点亮高危弹）或 `同局复盘`。
-3. **赛后复盘**：切换顶栏「赛后报告」Tab 查看详细数据、SHA-256 指纹与最近对战历史。
+3. **赛后复盘与天梯**：切换顶栏「赛后报告」Tab 查看详细数据、SHA-256 指纹与最近对战历史；切换「模型天梯」Tab 查看 330 场 Pairwise Elo 天梯、双模型对比六维能力雷达图与风格标签。
 
 ![对局配置与参赛模型选择](docs/images/arena-config.jpg)
 
@@ -112,8 +112,10 @@ function decide(observation) {
 
 ```bash
 npm run validate:bots   # 校验默认四份算法
-npm test                # 运行全部自动化测试（63 项）
+npm test                # 运行全部自动化测试（65 项）
 npm run build           # TypeScript 类型检查 + 前端构建
+npm run export:showcase # 重新生成公开 Elo 天梯与精选回放数据
+npm run build:pages     # 构建 GitHub Pages 纯静态展示版
 ```
 
 ---

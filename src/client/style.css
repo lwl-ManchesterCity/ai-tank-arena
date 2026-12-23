@@ -1110,8 +1110,263 @@ tbody tr:last-child td { border-bottom: 0; }
   font-size: 11px;
 }
 
+/* 8B. Static Showcase Replay Bar */
+.showcase-bar {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.showcase-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.showcase-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.showcase-copy strong { font-weight: 650; color: var(--ink); }
+.showcase-copy span { color: var(--ink-sub); }
+
+.showcase-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+
+.showcase-scrubber {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.showcase-scrubber input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.scrubber-label {
+  font-size: 11px;
+  color: var(--ink-dim);
+  flex: none;
+}
+
+/* 8C. Leaderboard & 6-Axis Radar Profile View */
+.lb-header {
+  padding: 16px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.lb-title-group h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.lb-title-group p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-sub);
+}
+
+.lb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.lb-table-panel { overflow: hidden; }
+.lb-table-panel .panel-head { padding: 13px 16px; border-bottom: 1px solid var(--border); }
+
+.lb-table .lb-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.lb-table .lb-row:hover {
+  background: var(--bg-subtle);
+}
+
+.lb-table .lb-row.is-primary {
+  background: rgba(53, 104, 232, 0.06);
+}
+
+.lb-table .lb-row.is-compare {
+  background: rgba(100, 116, 139, 0.06);
+}
+
+.lb-table small {
+  color: var(--ink-dim);
+  font-size: 10px;
+}
+
+.elo-cell strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.style-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-muted);
+  color: var(--ink-sub);
+}
+
+.style-tag.accent {
+  background: rgba(53, 104, 232, 0.1);
+  color: var(--accent);
+}
+
+.lb-radar-panel {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.compare-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-sub);
+}
+
+.compare-select-wrap select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 12px;
+  outline: none;
+}
+
+.radar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-item i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.legend-item.dashed i {
+  border-radius: 50%;
+  opacity: 0.75;
+}
+
+.legend-item small {
+  color: var(--ink-dim);
+  font-size: 11px;
+}
+
+.radar-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.radar-svg {
+  width: 100%;
+  max-width: 280px;
+  height: auto;
+}
+
+.profile-summary-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--model);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.profile-summary-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-sub);
+}
+
+.profile-axis-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.axis-pill {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.axis-pill span {
+  font-size: 10px;
+  color: var(--ink-dim);
+}
+
+.axis-pill strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.axis-pill small {
+  font-weight: 400;
+  color: var(--ink-dim);
+  font-size: 10px;
+}
+
 /* 9. Responsive Adjustments */
 @media (max-width: 1100px) {
+  .lb-grid {
+    grid-template-columns: 1fr;
+  }
   .battle-row {
     grid-template-columns: 1fr;
   }

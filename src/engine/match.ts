@@ -15,7 +15,7 @@ import { SeededRandom } from './random';
 function emptyStats(): AlgorithmStats {
   return {
     decisions: 0, errors: 0, timeouts: 0, invalidActions: 0, totalExecutionMs: 0,
-    averageExecutionMs: 0, executionSamples: 0, distanceTravelled: 0, shots: 0, hits: 0, damage: 0, damageTaken: 0, selfDamage: 0, selfDestructs: 0, blockedMoveTicks: 0, kills: 0, survivedSeconds: 0,
+    averageExecutionMs: 0, executionSamples: 0, distanceTravelled: 0, shots: 0, hits: 0, ricochetHits: 0, damage: 0, damageTaken: 0, selfDamage: 0, selfDestructs: 0, blockedMoveTicks: 0, kills: 0, clutchKills: 0, survivedSeconds: 0,
     controlPoints: 0, repairsCollected: 0,
   };
 }
@@ -213,7 +213,7 @@ export class MatchEngine {
     this.bullets.push({
       id: this.nextBulletId++, x, y,
       vx: Math.cos(tank.angle) * BULLET_SPEED, vy: Math.sin(tank.angle) * BULLET_SPEED,
-      ownerId: tank.id,
+      ownerId: tank.id, bounces: 0,
     });
     this.peakBullets = Math.max(this.peakBullets, this.bullets.length);
     this.stats[tank.id].shots++;
@@ -271,7 +271,11 @@ export class MatchEngine {
         if (target) {
           target.hp--;
           if (bullet.ownerId === target.id) this.stats[target.id].selfDamage++;
-          else { this.stats[bullet.ownerId].hits++; this.stats[bullet.ownerId].damage++; }
+          else {
+            this.stats[bullet.ownerId].hits++;
+            this.stats[bullet.ownerId].damage++;
+            if ((bullet.bounces ?? 0) > 0) this.stats[bullet.ownerId].ricochetHits = (this.stats[bullet.ownerId].ricochetHits ?? 0) + 1;
+          }
           this.stats[target.id].damageTaken++;
           this.events.push({ type: 'hit', tick: this.tick, message: `${this.tanks.find((t) => t.id === bullet.ownerId)!.name} 命中 ${target.name}` });
           if (target.hp <= 0) this.kill(bullet.ownerId, target);
@@ -279,6 +283,7 @@ export class MatchEngine {
           break;
         }
         if (!flipX && !flipY) break;
+        bullet.bounces = (bullet.bounces ?? 0) + 1;
         if (this.bounceEffects.length < 120) {
           this.bounceEffects.push({ x: bullet.x, y: bullet.y, tick: this.tick, flipX, flipY });
         }
@@ -300,7 +305,13 @@ export class MatchEngine {
     victim.alive = false;
     victim.action = { ...DEFAULT_ACTION };
     if (killerId === victim.id) this.stats[killerId].selfDestructs++;
-    else this.stats[killerId].kills++;
+    else {
+      this.stats[killerId].kills++;
+      const killer = this.tanks.find((tank) => tank.id === killerId);
+      if (killer && killer.alive && killer.hp === 1) {
+        this.stats[killerId].clutchKills = (this.stats[killerId].clutchKills ?? 0) + 1;
+      }
+    }
     this.kills.push({ tick: this.tick, killerId, victimId: victim.id });
     this.events.push({
       type: 'kill', tick: this.tick,

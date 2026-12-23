@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "tsx src/server/main.ts",
     "build": "tsc --noEmit && vite build",
+    "build:pages": "VITE_STATIC_MODE=true vite build --base=./",
+    "export:showcase": "tsx scripts/export-showcase.ts",
     "start": "tsx src/server/main.ts",
     "test": "vitest run",
     "test:watch": "vitest",
