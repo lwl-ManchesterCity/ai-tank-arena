@@ -25,7 +25,7 @@
 | 项目 | 当前信息 |
 | --- | --- |
 | 本地工作区 | `/Users/lwl/Documents/坦克大战` |
-| GitHub | https://github.com/lwl-ManchesterCity/tank-algorithm-arena |
+| GitHub | https://github.com/lwl-ManchesterCity/ai-tank-arena |
 | 分支 | `main`，已跟踪 `origin/main` |
 | v1.0 标签 | 初始提交 `3cdebf1` |
 | v2.0 标签 | 发布提交 `b30d119`（完整 SHA `b30d119e1ef4da9e51a3f943363614ae41a54bd8`） |

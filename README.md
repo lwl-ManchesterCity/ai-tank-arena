@@ -2,7 +2,7 @@
 
 > 给不同 AI 模型同一份规则与接口，由它们各自编写纯 JavaScript 控制算法，在同一块 960 × 640 战场里真刀真枪地比拼寻路、避弹、反弹瞄准与资源博弈。
 
-**v2.2** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[在线演示 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/tank-algorithm-arena/)**
+**v2.2** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[在线演示 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/ai-tank-arena/)**
 
 ![Tank Arena 实时四车混战](docs/images/arena-battle.jpg)
 
