@@ -590,6 +590,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 .canvas-frame {
+  position: relative;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid #d8dde6;
@@ -597,6 +598,58 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   width: min(100%, max(540px, calc((100vh - 265px) * 1.5)));
   aspect-ratio: 3 / 2;
   margin: 0 auto;
+}
+
+.kill-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.86);
+  color: #f9fafb;
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgba(15, 23, 36, 0.22);
+  backdrop-filter: blur(6px);
+  white-space: nowrap;
+  animation: bannerPop 0.18s ease-out;
+}
+
+@keyframes bannerPop {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.kb-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
+
+.kb-tag.self {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
+}
+
+.kb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.kb-verb {
+  color: #cbd5e1;
+  font-size: 11px;
 }
 
 #battle {
@@ -800,12 +853,33 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 .event-row {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 0;
+  padding: 7px 4px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+  text-align: left;
+  border-radius: 6px;
+}
+
+.event-row.clickable {
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.event-row.clickable:hover {
+  background: var(--bg-subtle);
+}
+
+.event-row.clickable.future {
+  opacity: 0.55;
+}
+
+.event-row.clickable.current {
+  background: rgba(53, 104, 232, 0.08);
+  opacity: 1;
 }
 
 .event-row:last-child { border-bottom: 0; }

@@ -127,6 +127,27 @@ export class StaticReplayPlayer {
     this.emitFrame();
   }
 
+  seekToTick(targetTick: number, autoPlay = true): void {
+    if (!this.replay) return;
+    const clamped = Math.max(0, targetTick);
+    let idx = 0;
+    for (let i = 0; i < this.replay.frames.length; i++) {
+      if (this.replay.frames[i].t <= clamped) idx = i;
+      else break;
+    }
+    this.frameIndex = idx;
+    this.frameProgress = 0;
+    this.prevState = null;
+    this.currState = hydrateReplayFrame(this.replay, this.frameIndex, this.speed, autoPlay ? 'running' : 'paused');
+    this.emitFrame();
+    if (autoPlay && !this.playing) this.play();
+  }
+
+  getAllKeyEvents(): CompactReplay['events'] {
+    if (!this.replay) return [];
+    return this.replay.events.filter((ev) => ev.type !== 'shot');
+  }
+
   redrawCurrent(): void {
     if (this.currState) this.renderer.draw(this.currState);
   }

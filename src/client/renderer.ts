@@ -48,6 +48,24 @@ export class BattleRenderer {
     }
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, state.width, state.height);
+
+    // Subtle 2px screen shake (~130ms) on tank destruction for esports impact.
+    let shakeX = 0;
+    let shakeY = 0;
+    for (let i = state.events.length - 1; i >= 0; i--) {
+      const ev = state.events[i];
+      const age = state.tick - ev.tick;
+      if (age > 4) break;
+      if (ev.type === 'kill' && age >= 0) {
+        const mag = 2.2 * (1 - age / 4.5);
+        const phase = (state.tick * 2.7 + ev.tick * 1.3);
+        shakeX = Math.cos(phase) * mag;
+        shakeY = Math.sin(phase * 1.4) * mag;
+        break;
+      }
+    }
+    ctx.save();
+    if (shakeX !== 0 || shakeY !== 0) ctx.translate(shakeX, shakeY);
     this.drawMap(state);
     this.drawStrategy(state);
     for (const obstacle of state.obstacles) this.drawObstacleShadow(obstacle);
@@ -64,6 +82,7 @@ export class BattleRenderer {
     for (const tank of orderedTanks) this.drawTank(state, tank);
     this.drawExplosions(state);
     this.drawFloatingTexts(state);
+    ctx.restore();
   }
 
   private drawMap(state: PublicState): void {

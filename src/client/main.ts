@@ -131,6 +131,7 @@ app.innerHTML = `
         <section class="panel stage-panel">
           <div class="canvas-frame">
             <canvas id="battle" aria-label="坦克对战战场"></canvas>
+            <div id="kill-banner" class="kill-banner" hidden></div>
           </div>
           <div class="stage-status-bar">
             <div id="strategy-info" class="strategy-inline"></div>
@@ -439,6 +440,38 @@ function eventBadge(type: PublicState['events'][number]['type']): { label: strin
   }
 }
 
+function updateKillBanner(state: PublicState): void {
+  const banner = document.querySelector<HTMLDivElement>('#kill-banner');
+  if (!banner) return;
+  let recentKill: PublicState['events'][number] | undefined;
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const ev = state.events[i];
+    const age = state.tick - ev.tick;
+    if (age > 65) break;
+    if (ev.type === 'kill' && age >= 0) {
+      recentKill = ev;
+      break;
+    }
+  }
+  if (!recentKill) {
+    banner.hidden = true;
+    return;
+  }
+  const parts = recentKill.message.split(' 击毁 ');
+  const killerTank = parts[0] ? state.tanks.find((t) => t.name === parts[0]) : undefined;
+  const victimTank = parts[1] ? state.tanks.find((t) => t.name === parts[1]) : undefined;
+  const isSelf = killerTank && victimTank && killerTank.id === victimTank.id;
+
+  banner.hidden = false;
+  if (isSelf && killerTank) {
+    banner.innerHTML = `<span class="kb-tag self">自毁</span><i class="kb-dot" style="background:${killerTank.color}"></i><strong>${shortName(killerTank.name)}</strong><span class="kb-verb">被自己的反弹弹击毁</span>`;
+  } else if (killerTank && victimTank) {
+    banner.innerHTML = `<span class="kb-tag">击毁</span><i class="kb-dot" style="background:${killerTank.color}"></i><strong>${shortName(killerTank.name)}</strong><span class="kb-verb">淘汰</span><i class="kb-dot" style="background:${victimTank.color}"></i><strong>${shortName(victimTank.name)}</strong>`;
+  } else {
+    banner.innerHTML = `<span class="kb-tag">击毁</span><strong>${recentKill.message}</strong>`;
+  }
+}
+
 function renderScoreboard(state: PublicState): void {
   const strip = document.querySelector<HTMLDivElement>('#scoreboard')!;
   const previewMode = state.status === 'idle' || (state.status === 'finished' && selectionDirty);
@@ -526,14 +559,34 @@ function updateState(state: PublicState): void {
   }
 
   updateStrategyInfo(state);
+  updateKillBanner(state);
 
-  const events = state.events.filter((event) => event.type !== 'shot').slice(-18).reverse();
-  document.querySelector('#events')!.innerHTML = events.length
-    ? events.map((event) => {
-        const badge = eventBadge(event.type);
-        return `<div class="event-row"><time class="mono">${formatTime(event.tick / 30)}</time><span class="event-tag ${badge.cls}">${badge.label}</span><span class="event-msg">${event.message}</span></div>`;
-      }).join('')
-    : '<p class="empty">等待战斗开始</p>';
+  const feedMeta = document.querySelector<HTMLSpanElement>('#feed-meta');
+  if (STATIC_MODE && staticPlayer) {
+    if (feedMeta) feedMeta.textContent = '点击跳转前 2 秒';
+    const allEvents = staticPlayer.getAllKeyEvents();
+    document.querySelector('#events')!.innerHTML = allEvents.length
+      ? allEvents.map((event) => {
+          const badge = eventBadge(event.type);
+          const future = event.tick > state.tick;
+          const active = Math.abs(event.tick - state.tick) <= 45;
+          return `<button type="button" class="event-row clickable ${future ? 'future' : ''} ${active ? 'current' : ''}" data-tick="${event.tick}" title="跳至事件前 2 秒">
+            <time class="mono">${formatTime(event.tick / 30)}</time>
+            <span class="event-tag ${badge.cls}">${badge.label}</span>
+            <span class="event-msg">${event.message}</span>
+          </button>`;
+        }).join('')
+      : '<p class="empty">暂无关键事件</p>';
+  } else {
+    if (feedMeta) feedMeta.textContent = '实时事件';
+    const events = state.events.filter((event) => event.type !== 'shot').slice(-18).reverse();
+    document.querySelector('#events')!.innerHTML = events.length
+      ? events.map((event) => {
+          const badge = eventBadge(event.type);
+          return `<div class="event-row"><time class="mono">${formatTime(event.tick / 30)}</time><span class="event-tag ${badge.cls}">${badge.label}</span><span class="event-msg">${event.message}</span></div>`;
+        }).join('')
+      : '<p class="empty">等待战斗开始</p>';
+  }
 
   const errors = Object.entries(state.errors);
   const diagPill = document.querySelector('#diagnostic-count')!;
@@ -918,6 +971,15 @@ function initStaticShowcase(): void {
 
   scrubber.addEventListener('input', () => {
     staticPlayer?.seek(Number(scrubber.value));
+  });
+
+  document.querySelector('#events')!.addEventListener('click', (event) => {
+    const row = (event.target as HTMLElement).closest<HTMLButtonElement>('button.event-row[data-tick]');
+    if (!row) return;
+    const tick = Number(row.dataset.tick);
+    if (Number.isFinite(tick)) {
+      staticPlayer?.seekToTick(Math.max(0, tick - 2 * TICK_RATE), true);
+    }
   });
 
   void staticPlayer.init().catch(() => {
