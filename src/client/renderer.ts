@@ -1,4 +1,4 @@
-import { BOUNCE_EFFECT_TICKS, BULLET_RADIUS, FIRE_COOLDOWN, TICK_RATE } from '../shared/constants';
+import { BOUNCE_EFFECT_TICKS, BULLET_RADIUS, FIRE_COOLDOWN, TANK_RADIUS, TICK_RATE } from '../shared/constants';
 import type { PublicState, TankState } from '../shared/types';
 
 const TAU = Math.PI * 2;
@@ -32,6 +32,7 @@ export class BattleRenderer {
   private readonly context: CanvasRenderingContext2D;
   private readonly trackMotion = new Map<string, TrackMotion>();
   showBulletTrails = true;
+  showTacticalOverlay = false;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d');
@@ -70,6 +71,7 @@ export class BattleRenderer {
     this.drawStrategy(state);
     for (const obstacle of state.obstacles) this.drawObstacleShadow(obstacle);
     for (const obstacle of state.obstacles) this.drawObstacle(obstacle);
+    if (this.showTacticalOverlay) this.drawTacticalOverlay(state);
     this.drawBounceEffects(state);
     this.drawHitMarkers(state);
     const ownerColors = new Map(state.tanks.map((tank) => [tank.id, tank.color]));
@@ -710,6 +712,181 @@ export class BattleRenderer {
       ctx.fillStyle = color;
       ctx.fillText(text, target.x, y);
       ctx.restore();
+    }
+  }
+
+  private traceAimRay(state: PublicState, shooter: TankState, maxBounces = 2, maxDistance = 540): {
+    points: Array<{ x: number; y: number; bounce?: boolean }>;
+    lockedEnemy?: TankState;
+    bouncesBeforeHit: number;
+  } {
+    let x = shooter.x + Math.cos(shooter.angle) * (TANK_RADIUS + BULLET_RADIUS + 0.5);
+    let y = shooter.y + Math.sin(shooter.angle) * (TANK_RADIUS + BULLET_RADIUS + 0.5);
+    let dx = Math.cos(shooter.angle);
+    let dy = Math.sin(shooter.angle);
+    const points: Array<{ x: number; y: number; bounce?: boolean }> = [{ x, y }];
+    let remaining = maxDistance;
+    let bounces = 0;
+
+    for (let step = 0; step <= maxBounces && remaining > 1; step++) {
+      let bestDist = remaining;
+      let flipX = false;
+      let flipY = false;
+      let hitEnemy: TankState | undefined;
+
+      const checkBoundary = (d: number, xAxis: boolean) => {
+        if (d < 0.01 || d > bestDist + 1e-6) return;
+        if (d < bestDist - 1e-6) { bestDist = d; flipX = false; flipY = false; hitEnemy = undefined; }
+        if (xAxis) flipX = true; else flipY = true;
+      };
+      if (dx > 1e-6) checkBoundary((state.width - BULLET_RADIUS - x) / dx, true);
+      if (dx < -1e-6) checkBoundary((BULLET_RADIUS - x) / dx, true);
+      if (dy > 1e-6) checkBoundary((state.height - BULLET_RADIUS - y) / dy, false);
+      if (dy < -1e-6) checkBoundary((BULLET_RADIUS - y) / dy, false);
+
+      for (const wall of state.obstacles) {
+        const rx = wall.x - BULLET_RADIUS;
+        const ry = wall.y - BULLET_RADIUS;
+        const rw = wall.width + 2 * BULLET_RADIUS;
+        const rh = wall.height + 2 * BULLET_RADIUS;
+        if ((Math.abs(dx) < 1e-9 && (x < rx || x > rx + rw)) || (Math.abs(dy) < 1e-9 && (y < ry || y > ry + rh))) continue;
+        const tx1 = Math.abs(dx) < 1e-9 ? -Infinity : (rx - x) / dx;
+        const tx2 = Math.abs(dx) < 1e-9 ? Infinity : (rx + rw - x) / dx;
+        const ty1 = Math.abs(dy) < 1e-9 ? -Infinity : (ry - y) / dy;
+        const ty2 = Math.abs(dy) < 1e-9 ? Infinity : (ry + rh - y) / dy;
+        const tx = Math.min(tx1, tx2);
+        const ty = Math.min(ty1, ty2);
+        const entry = Math.max(tx, ty);
+        const exit = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2));
+        if (entry < 0.01 || entry > exit || entry > bestDist || exit < 0) continue;
+        bestDist = entry;
+        hitEnemy = undefined;
+        flipX = tx >= ty - 1e-6;
+        flipY = ty >= tx - 1e-6;
+      }
+
+      for (const tank of state.tanks) {
+        if (!tank.alive || tank.id === shooter.id) continue;
+        const ox = x - tank.x;
+        const oy = y - tank.y;
+        const b = 2 * (ox * dx + oy * dy);
+        const c = ox * ox + oy * oy - (TANK_RADIUS + BULLET_RADIUS) ** 2;
+        const disc = b * b - 4 * c;
+        if (disc < 0) continue;
+        const d = (-b - Math.sqrt(disc)) / 2;
+        if (d > 0.01 && d < bestDist) {
+          bestDist = d;
+          hitEnemy = tank;
+          flipX = false;
+          flipY = false;
+        }
+      }
+
+      x += dx * bestDist;
+      y += dy * bestDist;
+      remaining -= bestDist;
+
+      if (hitEnemy) {
+        points.push({ x, y });
+        return { points, lockedEnemy: hitEnemy, bouncesBeforeHit: bounces };
+      }
+      if (!flipX && !flipY) {
+        points.push({ x, y });
+        break;
+      }
+      points.push({ x, y, bounce: true });
+      if (flipX) dx = -dx;
+      if (flipY) dy = -dy;
+      bounces++;
+      x += Math.sign(dx) * 0.05;
+      y += Math.sign(dy) * 0.05;
+    }
+
+    return { points, bouncesBeforeHit: bounces };
+  }
+
+  private drawTacticalOverlay(state: PublicState): void {
+    const ctx = this.context;
+    const aliveTanks = state.tanks.filter((tank) => tank.alive);
+
+    // 1. Muzzle ricochet prediction rays for each living tank.
+    for (const tank of aliveTanks) {
+      const trace = this.traceAimRay(state, tank, 2, 520);
+      if (trace.points.length < 2) continue;
+      const locked = Boolean(trace.lockedEnemy);
+      ctx.save();
+      ctx.strokeStyle = tank.color;
+      ctx.globalAlpha = locked ? 0.68 : 0.24;
+      ctx.lineWidth = locked ? 1.5 : 1;
+      ctx.setLineDash(locked ? [6, 4] : [4, 5]);
+      ctx.beginPath();
+      trace.points.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Highlight bounce nodes when a ricochet shot is lined up.
+      if (locked) {
+        for (const pt of trace.points) {
+          if (!pt.bounce) continue;
+          ctx.fillStyle = tank.color;
+          ctx.globalAlpha = 0.85;
+          ctx.save();
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillRect(-3, -3, 6, 6);
+          ctx.restore();
+        }
+        // Target reticle on locked enemy.
+        const target = trace.lockedEnemy!;
+        ctx.strokeStyle = tank.color;
+        ctx.globalAlpha = 0.78;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(target.x, target.y, TANK_RADIUS + 5, 0, TAU);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Imminent bullet collision warning lines (< 0.48s impact).
+    for (const bullet of state.bullets) {
+      const speedSq = bullet.vx * bullet.vx + bullet.vy * bullet.vy;
+      if (speedSq < 1) continue;
+      for (const tank of aliveTanks) {
+        const rx = tank.x - bullet.x;
+        const ry = tank.y - bullet.y;
+        const t = (rx * bullet.vx + ry * bullet.vy) / speedSq;
+        if (t <= 0 || t > 0.48) continue;
+        const ix = bullet.x + bullet.vx * t;
+        const iy = bullet.y + bullet.vy * t;
+        const minDist = Math.hypot(tank.x - ix, tank.y - iy);
+        if (minDist > TANK_RADIUS + BULLET_RADIUS + 5) continue;
+        // Skip if an obstacle blocks the straight segment between bullet and impact point.
+        let blocked = false;
+        for (const wall of state.obstacles) {
+          const midX = (bullet.x + ix) / 2;
+          const midY = (bullet.y + iy) / 2;
+          if (midX >= wall.x - 3 && midX <= wall.x + wall.width + 3 && midY >= wall.y - 3 && midY <= wall.y + wall.height + 3) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.55)';
+        ctx.lineWidth = 1.15;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(bullet.x, bullet.y);
+        ctx.lineTo(ix, iy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+        ctx.beginPath();
+        ctx.arc(ix, iy, 4.5, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 

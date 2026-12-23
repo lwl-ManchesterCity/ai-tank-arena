@@ -115,6 +115,7 @@ app.innerHTML = `
         </div>
 
         <div class="dock-right">
+          <button type="button" id="tactical-toggle" class="btn-ghost" aria-pressed="false" title="开关战术透视：反弹瞄准激光线、撞击预警与意图标签">战术透视</button>
           <button type="button" id="trail-toggle" class="btn-ghost toggle-active" aria-pressed="true" title="开关子弹归属颜色与尾迹">弹道着色</button>
           <span class="dock-label">倍速</span>
           <div class="seg-group speed-seg" id="speed-seg" role="group" aria-label="播放速度">
@@ -211,6 +212,7 @@ let currentSpeed = 1;
 let configExpanded = false;
 let activeTab: 'arena' | 'report' | 'leaderboard' = 'arena';
 let selectionDirty = false;
+let lastPauseStatus: PublicState['status'] | null = null;
 let staticPlayer: StaticReplayPlayer | null = null;
 
 let previousState: PublicState | null = null;
@@ -545,7 +547,8 @@ function updateState(state: PublicState): void {
   phase.className = `phase-tag ${state.status}`;
 
   const pauseBtn = document.querySelector<HTMLButtonElement>('#pause-toggle')!;
-  if (!STATIC_MODE) {
+  if (!STATIC_MODE && state.status !== lastPauseStatus) {
+    lastPauseStatus = state.status;
     if (state.status === 'running') {
       pauseBtn.disabled = false;
       pauseBtn.innerHTML = '<span>Ⅱ</span> 暂停';
@@ -885,6 +888,15 @@ document.querySelector('#replay-seed')!.addEventListener('click', () => {
       ruleset: latestState.ruleset ?? 'standard',
     });
   }
+});
+
+document.querySelector('#tactical-toggle')!.addEventListener('click', (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  renderer.showTacticalOverlay = !renderer.showTacticalOverlay;
+  button.classList.toggle('toggle-active', renderer.showTacticalOverlay);
+  button.setAttribute('aria-pressed', String(renderer.showTacticalOverlay));
+  if (STATIC_MODE) staticPlayer?.redrawCurrent();
+  else if (latestState) renderer.draw(latestState);
 });
 
 document.querySelector('#trail-toggle')!.addEventListener('click', (event) => {
