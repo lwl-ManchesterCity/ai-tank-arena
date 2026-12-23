@@ -130,7 +130,7 @@ export class LeaderboardView {
             <table class="lb-table">
               <thead>
                 <tr>
-                  <th>排名</th><th>模型</th><th title="动态实力天梯分（起步 1500 分）：击败强敌加分多，输给弱敌扣分多，适合跨对手组合对比">天梯分 (Elo) ⓘ</th><th>胜率</th><th>场均存活</th><th>场均伤害</th><th>自伤/场</th><th>避弹效率</th><th>风格标签</th>
+                  <th>#</th><th>模型</th><th title="动态实力天梯分（Elo，起步 1500 分）：击败强敌加分多，输给弱敌扣分多，适合跨对手组合对比">天梯分 ⓘ</th><th>胜率</th><th>存活</th><th>伤害</th><th>自伤</th><th>避弹</th><th>风格</th>
                 </tr>
               </thead>
               <tbody>
@@ -141,7 +141,7 @@ export class LeaderboardView {
                     <td class="mono">${String(index + 1).padStart(2, '0')}</td>
                     <td class="model-cell"><i class="table-dot" style="--model:${p.color}"></i><strong>${p.name}</strong></td>
                     <td class="mono elo-cell"><strong>${p.elo}</strong></td>
-                    <td class="mono">${(p.winRate * 100).toFixed(1)}% <small>(${p.wins}/${p.matches})</small></td>
+                    <td class="mono" title="${p.wins} 胜 / ${p.matches} 场">${(p.winRate * 100).toFixed(1)}%</td>
                     <td class="mono">${p.avgSurvivalSec.toFixed(1)}s</td>
                     <td class="mono">${p.avgDamage.toFixed(2)}</td>
                     <td class="mono">${p.avgSelfDamage.toFixed(2)}</td>

@@ -898,7 +898,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* 8. Match Report View Tab */
 .report-layout {
   width: 100%;
-  max-width: 1200px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 18px;
 }
@@ -1188,13 +1188,28 @@ tbody tr:last-child td { border-bottom: 0; }
 
 .lb-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr) 360px;
   gap: 14px;
   align-items: start;
 }
 
 .lb-table-panel { overflow: hidden; }
 .lb-table-panel .panel-head { padding: 13px 16px; border-bottom: 1px solid var(--border); }
+
+.lb-table th,
+.lb-table td {
+  padding: 10px 8px;
+}
+
+.lb-table th:first-child,
+.lb-table td:first-child {
+  padding-left: 14px;
+}
+
+.lb-table th:last-child,
+.lb-table td:last-child {
+  padding-right: 14px;
+}
 
 .lb-table .lb-row {
   cursor: pointer;
