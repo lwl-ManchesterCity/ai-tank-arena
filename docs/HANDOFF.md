@@ -3,7 +3,7 @@
 交接日期：2026-12-23  
 交接方向：Codex → Antigravity / Gemini  
 项目负责人：用户  
-当前已发布版本：v2.2（npm 版本 `2.2.0`）
+当前已发布版本：v2.3（npm 版本 `2.3.0`）
 
 ## 1. 项目定位与用户意图
 
@@ -304,3 +304,11 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 
 - `npm run build`、`npm run build:pages`、`npm test`（9 个测试文件、65/65 全绿）全部通过。
 - `bots/glm4/bot.js`、`bots/claude/` 及各模型历史备份继续保持未提交原样。
+
+## 11. v2.3 迭代记录（Antigravity / Gemini 更新，2026-12-23）
+
+- 仓库更名为 `ai-tank-arena` 并公开（Public），开启 GitHub Pages（GitHub Actions 自动部署）。
+- 新增纯几何「战术透视」开关（炮口 2 跳反弹激光预测线、反弹菱形节点、锁定准星、红色撞击预警线）。
+- 新增击杀瞬间微震与顶部电竞击杀播报条，在线回放支持点击战况记录跳至事件前 2 秒。
+- 修复实时模式 Worker 冷启动与高倍速误报异常（`pool.waitReady()` + `pool.isBusy()`），以及暂停按钮 100ms DOM 重绘导致的偶发丢点击问题。
+- 规整 README 图片尺寸与两列并排排版。
