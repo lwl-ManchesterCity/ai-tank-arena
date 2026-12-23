@@ -1,11 +1,12 @@
 import {
   BULLET_RADIUS, BULLET_SPEED, DEFAULT_ACTION, FIRE_COOLDOWN, FIXED_DT, MAP_HEIGHT, MAP_WIDTH,
   MAX_TICKS, MOVE_SPEED, TANK_HP, TANK_RADIUS, TURN_SPEED,
+  CONTROL_ZONE, REPAIR_PADS, REPAIR_RADIUS, REPAIR_FIRST_TICK, REPAIR_INTERVAL_TICKS, REPAIR_AMOUNT, BOUNCE_EFFECT_TICKS,
 } from '../shared/constants';
 import { createObstacles } from '../shared/obstacles';
 import type {
   AlgorithmStats, BotDefinition, BulletState, EngineEvent, KillEvent, MatchResult,
-  Obstacle, Observation, PublicState, TankAction, TankState,
+  Obstacle, Observation, PublicState, Ruleset, StrategyState, BounceEffect, TankAction, TankState,
 } from '../shared/types';
 import { parseAction } from './actions';
 import { circleIntersectsRect, circlesIntersect, segmentHitsObstacle } from './collision';
@@ -14,7 +15,8 @@ import { SeededRandom } from './random';
 function emptyStats(): AlgorithmStats {
   return {
     decisions: 0, errors: 0, timeouts: 0, invalidActions: 0, totalExecutionMs: 0,
-    averageExecutionMs: 0, shots: 0, hits: 0, damage: 0, damageTaken: 0, selfDamage: 0, selfDestructs: 0, blockedMoveTicks: 0, kills: 0, survivedSeconds: 0,
+    averageExecutionMs: 0, executionSamples: 0, distanceTravelled: 0, shots: 0, hits: 0, damage: 0, damageTaken: 0, selfDamage: 0, selfDestructs: 0, blockedMoveTicks: 0, kills: 0, survivedSeconds: 0,
+    controlPoints: 0, repairsCollected: 0,
   };
 }
 
@@ -32,15 +34,18 @@ export class MatchEngine {
   readonly seed: number;
   readonly mode: 'ffa' | 'duel';
   readonly botIds: string[];
+  private readonly strategy?: StrategyState;
+  private bounceEffects: BounceEffect[] = [];
   bullets: BulletState[] = [];
   tick = 0;
   status: PublicState['status'] = 'idle';
   winnerId: string | null = null;
   private nextBulletId = 1;
   private peakBullets = 0;
+  private readonly initialPositions: Array<{ id: string; x: number; y: number; angle: number }>;
   private readonly random: SeededRandom;
 
-  constructor(bots: BotDefinition[], seed: number, mode: 'ffa' | 'duel' = 'ffa') {
+  constructor(bots: BotDefinition[], seed: number, mode: 'ffa' | 'duel' = 'ffa', readonly spawnRotation = 0, readonly ruleset: Ruleset = 'standard') {
     if (bots.length < 2 || bots.length > 4) throw new Error('A match requires 2–4 bots');
     this.seed = seed;
     this.mode = mode;
@@ -59,9 +64,21 @@ export class MatchEngine {
       positions.push({ x, y, angle: this.random.range(-Math.PI, Math.PI) });
     }
     if (positions.length !== activeBots.length) throw new Error('Unable to place tanks safely on this map');
+    if (!Number.isInteger(spawnRotation) || spawnRotation < 0 || spawnRotation >= activeBots.length) throw new Error('Invalid spawn rotation');
     this.tanks = activeBots.map((bot, index) => ({
-      ...bot, ...positions[index], hp: TANK_HP, cooldown: 0, alive: true, action: { ...DEFAULT_ACTION },
+      ...bot, ...positions[(index + spawnRotation) % positions.length], hp: TANK_HP, cooldown: 0, alive: true, action: { ...DEFAULT_ACTION },
     }));
+    this.initialPositions = this.tanks.map(({ id, x, y, angle }) => ({ id, x, y, angle }));
+    if (ruleset === 'strategy') {
+      this.strategy = {
+        controlZone: { ...CONTROL_ZONE, holderId: null, contested: false, progressTicks: 0 },
+        repairPacks: REPAIR_PADS.map((pad) => ({
+          ...pad, radius: REPAIR_RADIUS, available: false, nextSpawnTick: REPAIR_FIRST_TICK,
+          respawnIntervalTicks: REPAIR_INTERVAL_TICKS, healAmount: REPAIR_AMOUNT,
+        })),
+        controlScores: Object.fromEntries(this.botIds.map((id) => [id, 0])),
+      };
+    }
   }
 
   setAction(id: string, raw: unknown): boolean {
@@ -82,7 +99,8 @@ export class MatchEngine {
   recordExecution(id: string, milliseconds: number): void {
     const stats = this.stats[id];
     stats.totalExecutionMs += milliseconds;
-    stats.averageExecutionMs = stats.totalExecutionMs / Math.max(1, stats.decisions);
+    stats.executionSamples++;
+    stats.averageExecutionMs = stats.totalExecutionMs / stats.executionSamples;
   }
 
   observationFor(id: string): Observation {
@@ -95,6 +113,7 @@ export class MatchEngine {
         id: tank.id, x: tank.x, y: tank.y, angle: tank.angle, hp: tank.hp,
       })),
       bullets: this.bullets.map((bullet) => ({ id: String(bullet.id), x: bullet.x, y: bullet.y, vx: bullet.vx, vy: bullet.vy, ownerId: bullet.ownerId })),
+      ...(this.strategy ? { strategy: structuredClone(this.strategy), selfId: id } : {}),
     };
   }
 
@@ -115,6 +134,7 @@ export class MatchEngine {
       const nx = tank.x + Math.cos(tank.angle) * MOVE_SPEED * FIXED_DT * direction;
       const ny = tank.y + Math.sin(tank.angle) * MOVE_SPEED * FIXED_DT * direction;
       if (this.canTankOccupy(tank, nx, ny)) {
+        this.stats[tank.id].distanceTravelled += Math.hypot(nx - tank.x, ny - tank.y);
         tank.x = nx;
         tank.y = ny;
       } else if (direction !== 0) {
@@ -124,7 +144,49 @@ export class MatchEngine {
     }
     this.updateBullets();
     this.tick++;
+    if (this.strategy) this.updateStrategy(this.strategy);
     if (this.tanks.filter((tank) => tank.alive).length <= 1 || this.tick >= MAX_TICKS) this.finish();
+  }
+
+  private updateStrategy(strategy: StrategyState): void {
+    const survivors = this.tanks.filter((tank) => tank.alive);
+    const zone = strategy.controlZone;
+    const occupants = survivors.filter((tank) => Math.hypot(tank.x - zone.x, tank.y - zone.y) <= zone.radius);
+    const holder = occupants.length === 1 ? occupants[0] : undefined;
+    zone.contested = occupants.length > 1;
+    if (zone.holderId !== (holder?.id ?? null)) zone.progressTicks = 0;
+    zone.holderId = holder?.id ?? null;
+    if (holder) {
+      zone.progressTicks++;
+      if (zone.progressTicks >= zone.ticksPerPoint) {
+        zone.progressTicks = 0;
+        strategy.controlScores[holder.id]++;
+        this.stats[holder.id].controlPoints++;
+        this.events.push({ type: 'control', tick: this.tick, message: `${holder.name} 控制区域 +1 分` });
+      }
+    } else {
+      zone.progressTicks = 0;
+    }
+
+    for (const pack of strategy.repairPacks) {
+      if (pack.nextSpawnTick !== null && this.tick >= pack.nextSpawnTick) {
+        pack.available = true;
+        const next = pack.nextSpawnTick + pack.respawnIntervalTicks;
+        pack.nextSpawnTick = next < MAX_TICKS ? next : null;
+      }
+      if (!pack.available) continue;
+      const candidates = survivors.filter((tank) => tank.hp < TANK_HP)
+        .map((tank) => ({ tank, distance: Math.hypot(tank.x - pack.x, tank.y - pack.y) }))
+        .filter(({ distance }) => distance <= pack.radius)
+        .sort((a, b) => a.distance - b.distance);
+      const closest = candidates[0];
+      // A simultaneous distance tie leaves the pack available until one tank gets closer.
+      if (!closest || (candidates[1] && Math.abs(closest.distance - candidates[1].distance) < 1e-6)) continue;
+      closest.tank.hp = Math.min(TANK_HP, closest.tank.hp + pack.healAmount);
+      this.stats[closest.tank.id].repairsCollected++;
+      pack.available = false;
+      this.events.push({ type: 'repair', tick: this.tick, message: `${closest.tank.name} 获得修复包 +1 HP` });
+    }
   }
 
   private canTankOccupy(tank: TankState, x: number, y: number): boolean {
@@ -154,6 +216,7 @@ export class MatchEngine {
   }
 
   private updateBullets(): void {
+    this.bounceEffects = this.bounceEffects.filter((effect) => this.tick - effect.tick < BOUNCE_EFFECT_TICKS);
     const remaining: BulletState[] = [];
     for (const bullet of this.bullets) {
       let time = FIXED_DT;
@@ -211,6 +274,9 @@ export class MatchEngine {
           break;
         }
         if (!flipX && !flipY) break;
+        if (this.bounceEffects.length < 120) {
+          this.bounceEffects.push({ x: bullet.x, y: bullet.y, tick: this.tick, flipX, flipY });
+        }
         if (flipX) bullet.vx = -bullet.vx;
         if (flipY) bullet.vy = -bullet.vy;
         time *= 1 - first;
@@ -240,15 +306,22 @@ export class MatchEngine {
   private finish(): void {
     this.status = 'finished';
     const alive = this.tanks.filter((tank) => tank.alive);
-    const ranked = [...this.tanks].sort((a, b) =>
-      Number(b.alive) - Number(a.alive) || b.hp - a.hp || this.stats[b.id].damage - this.stats[a.id].damage ||
-      this.stats[b.id].kills - this.stats[a.id].kills || a.id.localeCompare(b.id));
-    const tied = alive.length > 1 && ranked[0].hp === ranked[1].hp && this.stats[ranked[0].id].damage === this.stats[ranked[1].id].damage && this.stats[ranked[0].id].kills === this.stats[ranked[1].id].kills;
+    const ranked = this.rankedTanks();
+    const tied = alive.length > 1 && this.comparePerformance(ranked[0], ranked[1]) === 0;
     this.winnerId = alive.length === 1 ? alive[0].id : alive.length === 0 || tied ? null : ranked[0].id;
     this.events.push({
       type: 'end', tick: this.tick,
       message: this.winnerId ? `${this.tanks.find((tank) => tank.id === this.winnerId)!.name} 获胜` : '平局',
     });
+  }
+
+  private comparePerformance(a: TankState, b: TankState): number {
+    return Number(b.alive) - Number(a.alive) || b.hp - a.hp || this.stats[b.id].damage - this.stats[a.id].damage ||
+      this.stats[b.id].controlPoints - this.stats[a.id].controlPoints || this.stats[b.id].kills - this.stats[a.id].kills;
+  }
+
+  private rankedTanks(): TankState[] {
+    return [...this.tanks].sort((a, b) => this.comparePerformance(a, b) || a.id.localeCompare(b.id));
   }
 
   snapshot(): PublicState {
@@ -257,17 +330,15 @@ export class MatchEngine {
       status: this.status, seed: this.seed, speed: 1, width: MAP_WIDTH, height: MAP_HEIGHT,
       obstacles: this.obstacles, tanks: this.tanks, bullets: this.bullets, peakBullets: this.peakBullets, kills: this.kills,
       events: this.events.slice(-80), winnerId: this.winnerId, stats: this.stats, errors: this.errors,
-      mode: this.mode, round: 1, totalRounds: 1,
+      mode: this.mode, ruleset: this.ruleset, strategy: this.strategy, bounceEffects: this.bounceEffects, round: 1, totalRounds: 1,
     });
   }
 
   result(): MatchResult {
-    const ranking = [...this.tanks].sort((a, b) =>
-      Number(b.alive) - Number(a.alive) || b.hp - a.hp || this.stats[b.id].damage - this.stats[a.id].damage ||
-      this.stats[b.id].kills - this.stats[a.id].kills || a.id.localeCompare(b.id)).map((tank) => tank.id);
+    const ranking = this.rankedTanks().map((tank) => tank.id);
     return structuredClone({
-      seed: this.seed, mode: this.mode, durationSeconds: this.tick * FIXED_DT, ticks: this.tick,
-      winnerId: this.winnerId, ranking, stats: this.stats, kills: this.kills, botIds: this.botIds, peakBullets: this.peakBullets,
+      seed: this.seed, mode: this.mode, ruleset: this.ruleset, durationSeconds: this.tick * FIXED_DT, ticks: this.tick,
+      winnerId: this.winnerId, ranking, stats: this.stats, kills: this.kills, botIds: this.botIds, peakBullets: this.peakBullets, spawnRotation: this.spawnRotation, initialPositions: this.initialPositions, timeline: this.events.filter((event) => event.type !== 'shot'),
     });
   }
 }

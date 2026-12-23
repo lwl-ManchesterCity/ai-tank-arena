@@ -1,729 +1,745 @@
-var S = {
-  lastTick: -1,
-  prevEnemies: {},
-  enemyVel: {},
-  still: 0,
-  blocked: 0,
-  lastMove: "stop",
-  lastX: 0,
-  lastY: 0,
-  wander: 0.7,
-  reposUntil: -1,
-  evade: null,
-  evadeUntil: -1,
-  targetId: null,
-  paths: {},
-  rejectUntil: -1,
-  fineTurn: true,
-  lastAngle: 0,
-  lastTurnDir: 0,
-  lastTurnAmt: 1
-};
+"use strict";
 
-var AVOID = [];
+const { abs, atan2, min, max, sign, sqrt, floor, ceil, cos, sin, hypot, PI } = Math;
+const TURN = PI * 1.6 / 30;
+const BODY = 17;
+const SHELL = 3;
+const IMPACT = BODY + SHELL;
+const MUZZLE = IMPACT + 0.01;
+const DRIVE = 3;
+const SPEED = 10;
+const LOOK = 22;
+const CELL = 20;
+const STOP = { move: "stop", turn: "none", fire: false };
+const wrap = (a) => atan2(sin(a), cos(a));
+const clamp = (v, lo, hi) => max(lo, min(v, hi));
 
-var TANK_R = 17;
-var BR = 3;
-var DT = 1 / 30;
-var TURN_STEP = Math.PI * 1.6 / 30;
-var MOVE_STEP = 3;
-var BULLET_SPEED = 300;
-var HIT_DIST = TANK_R + BR;
-var MUZZLE = TANK_R + BR + 0.01;
+let M = null;
+let T = null;
 
-function num(v, d) {
-  return (typeof v === "number" && isFinite(v)) ? v : d;
+function syncTerrain(map) {
+  const walls = map.obstacles;
+  if (T && T.width === map.width && T.height === map.height &&
+      T.walls.length === walls.length &&
+      T.walls.every((w, i) => w.x === walls[i].x && w.y === walls[i].y &&
+        w.r === walls[i].x + walls[i].width && w.b === walls[i].y + walls[i].height)) return;
+  const solid = walls.map(w => ({ x: w.x, y: w.y, r: w.x + w.width, b: w.y + w.height }));
+  T = {
+    width: map.width, height: map.height, walls: solid,
+    reflectors: solid.map(w => ({ x: w.x - SHELL, y: w.y - SHELL, r: w.r + SHELL, b: w.b + SHELL })),
+    grid: null
+  };
 }
 
-function clamp(v, lo, hi) {
-  return v < lo ? lo : (v > hi ? hi : v);
-}
-
-function angNorm(a) {
-  return Math.atan2(Math.sin(a), Math.cos(a));
-}
-
-function angDiff(target, current) {
-  return angNorm(target - current);
-}
-
-function hypot(x, y) {
-  return Math.sqrt(x * x + y * y);
-}
-
-function segRect(x1, y1, x2, y2, r, pad) {
-  var loX = r.x - pad, hiX = r.x + r.width + pad;
-  var loY = r.y - pad, hiY = r.y + r.height + pad;
-  var dx = x2 - x1, dy = y2 - y1;
-  var t0 = 0, t1 = 1, ta, tb, tmp;
-  if (Math.abs(dx) < 1e-9) {
-    if (x1 < loX || x1 > hiX) return false;
-  } else {
-    ta = (loX - x1) / dx; tb = (hiX - x1) / dx;
-    if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
-    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
-    if (t0 > t1) return false;
+function clearance(x, y) {
+  let best = min(x, y, T.width - x, T.height - y);
+  for (const w of T.walls) {
+    const dx = max(w.x - x, x - w.r, 0);
+    const dy = max(w.y - y, y - w.b, 0);
+    if (dx < best && dy < best) best = min(best, sqrt(dx * dx + dy * dy));
   }
-  if (Math.abs(dy) < 1e-9) {
-    if (y1 < loY || y1 > hiY) return false;
-  } else {
-    ta = (loY - y1) / dy; tb = (hiY - y1) / dy;
-    if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
-    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
-    if (t0 > t1) return false;
-  }
-  return true;
-}
-
-function clearPath(x1, y1, x2, y2, obs, pad) {
-  for (var i = 0; i < obs.length; i++) {
-    if (segRect(x1, y1, x2, y2, obs[i], pad)) return false;
-  }
-  return true;
-}
-
-function pointBlocked(x, y, W, H, obs, pad, margin) {
-  if (x < margin || x > W - margin || y < margin || y > H - margin) return true;
-  var pad2 = pad * pad;
-  for (var i = 0; i < obs.length; i++) {
-    var r = obs[i];
-    // Circle-rect test with rounded corners, exactly like the engine; an AABB
-    // pad would create phantom pockets at wall corners where the tank can move.
-    var cx = x < r.x ? r.x : (x > r.x + r.width ? r.x + r.width : x);
-    var cy = y < r.y ? r.y : (y > r.y + r.height ? r.y + r.height : y);
-    var dx = x - cx, dy = y - cy;
-    if (dx * dx + dy * dy < pad2) return true;
-  }
-  return false;
-}
-
-function nearEnemy(x, y, pad) {
-  for (var i = 0; i < AVOID.length; i++) {
-    if (hypot(x - AVOID[i].x, y - AVOID[i].y) < pad) return true;
-  }
-  return false;
-}
-
-function lookaheadClear(x, y, ang, W, H, obs) {
-  var c = Math.cos(ang), s = Math.sin(ang);
-  for (var d = 3; d <= 60; d += 3) {
-    var px = x + c * d, py = y + s * d;
-    if (pointBlocked(px, py, W, H, obs, TANK_R, 18)) return false;
-    if (nearEnemy(px, py, TANK_R * 2 + 2)) return false;
-  }
-  return true;
-}
-
-function simBullet(x, y, vx, vy, W, H, obsE, steps, cb) {
-  for (var i = 0; i < steps; i++) {
-    var time = DT;
-    for (var b = 0; time > 1e-8 && b < 8; b++) {
-      var dx = vx * time, dy = vy * time;
-      var first = 1, fx = false, fy = false, t;
-      if (dx > 1e-12) {
-        t = (W - BR - x) / dx;
-        if (t >= -1e-9 && t <= first + 1e-9) {
-          if (t < first - 1e-9) { first = Math.max(0, t); fx = false; fy = false; }
-          fx = true;
-        }
-      } else if (dx < -1e-12) {
-        t = (BR - x) / dx;
-        if (t >= -1e-9 && t <= first + 1e-9) {
-          if (t < first - 1e-9) { first = Math.max(0, t); fx = false; fy = false; }
-          fx = true;
-        }
-      }
-      if (dy > 1e-12) {
-        t = (H - BR - y) / dy;
-        if (t >= -1e-9 && t <= first + 1e-9) {
-          if (t < first - 1e-9) { first = Math.max(0, t); fx = false; fy = false; }
-          fy = true;
-        }
-      } else if (dy < -1e-12) {
-        t = (BR - y) / dy;
-        if (t >= -1e-9 && t <= first + 1e-9) {
-          if (t < first - 1e-9) { first = Math.max(0, t); fx = false; fy = false; }
-          fy = true;
-        }
-      }
-      var ex = x + dx, ey = y + dy;
-      var minX = x < ex ? x : ex, maxX = x < ex ? ex : x;
-      var minY = y < ey ? y : ey, maxY = y < ey ? ey : y;
-      for (var j = 0; j < obsE.length; j++) {
-        var r = obsE[j];
-        if (maxX < r.x || minX > r.x + r.width || maxY < r.y || minY > r.y + r.height) continue;
-        var tx1, tx2, ty1, ty2;
-        if (dx === 0) {
-          tx1 = -Infinity; tx2 = Infinity;
-        } else {
-          tx1 = (r.x - x) / dx; tx2 = (r.x + r.width - x) / dx;
-        }
-        if (dy === 0) {
-          ty1 = -Infinity; ty2 = Infinity;
-        } else {
-          ty1 = (r.y - y) / dy; ty2 = (r.y + r.height - y) / dy;
-        }
-        var tx = Math.min(tx1, tx2), ty = Math.min(ty1, ty2);
-        var entry = Math.max(tx, ty);
-        var exit = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2));
-        if (entry < -1e-9 || entry > exit || entry > first + 1e-9 || exit < 0) continue;
-        var ofx = tx >= ty - 1e-9, ofy = ty >= tx - 1e-9;
-        if (entry < first - 1e-9) {
-          first = Math.max(0, entry); fx = ofx; fy = ofy;
-        } else {
-          fx = fx || ofx; fy = fy || ofy;
-        }
-      }
-      x += dx * first;
-      y += dy * first;
-      if (!fx && !fy) break;
-      if (fx) vx = -vx;
-      if (fy) vy = -vy;
-      time *= 1 - first;
-      x += (vx > 0 ? 1 : -1) * 1e-7;
-      y += (vy > 0 ? 1 : -1) * 1e-7;
-    }
-    if (cb && cb(x, y, i, vx, vy)) return;
-  }
-}
-
-function buildPaths(bullets, W, H, obsE, tick, gap) {
-  var paths = [];
-  var cache = {};
-  for (var i = 0; i < bullets.length; i++) {
-    var b = bullets[i];
-    var pts = [];
-    var old = S.paths[b.id];
-    var reuse = false;
-    if (old && gap > 0 && gap <= 3 && old.tick === tick - gap && old.pts.length > gap) {
-      var anchor = old.pts[gap - 1];
-      if (hypot(anchor.x - b.x, anchor.y - b.y) < 2) {
-        pts = old.pts.slice(gap);
-        var tail = pts[pts.length - 1];
-        simBullet(tail.x, tail.y, tail.vx, tail.vy, W, H, obsE, gap, function (x, y, idx, vx, vy) {
-          pts.push({ x: x, y: y, vx: vx, vy: vy });
-          return false;
-        });
-        reuse = true;
-      }
-    }
-    if (!reuse) {
-      simBullet(b.x, b.y, b.vx, b.vy, W, H, obsE, 30, function (x, y, idx, vx, vy) {
-        pts.push({ x: x, y: y, vx: vx, vy: vy });
-        return false;
-      });
-    }
-    cache[b.id] = { tick: tick, pts: pts };
-    paths.push(pts);
-  }
-  S.paths = cache;
-  return paths;
-}
-
-function evadeAction(me, paths, goalAngle, W, H, obs, tick) {
-  var moves = ["forward", "backward", "stop"];
-  var turnOpts = [
-    { turn: "none", amt: 1 },
-    { turn: "left", amt: 1 },
-    { turn: "right", amt: 1 },
-    { turn: "left", amt: 0.5 },
-    { turn: "right", amt: 0.5 }
-  ];
-  var best = null, bestScore = -1e9;
-  var gc = Math.cos(goalAngle), gs = Math.sin(goalAngle);
-  var committed = (S.evade && tick < S.evadeUntil) ? S.evade : null;
-  var commitScore = -1e9;
-  var nOpts = S.fineTurn ? turnOpts.length : 3;
-  for (var mi = 0; mi < 3; mi++) {
-    for (var ti = 0; ti < nOpts; ti++) {
-      var a = me.angle, x = me.x, y = me.y;
-      var da = turnOpts[ti].turn === "right" ? TURN_STEP * turnOpts[ti].amt
-             : (turnOpts[ti].turn === "left" ? -TURN_STEP * turnOpts[ti].amt : 0);
-      var sp = moves[mi] === "forward" ? MOVE_STEP : (moves[mi] === "backward" ? -MOVE_STEP : 0);
-      var minD = 1e9;
-      var movedAny = false;
-      for (var step = 0; step < 24; step++) {
-        a += da;
-        var nx = x + Math.cos(a) * sp;
-        var ny = y + Math.sin(a) * sp;
-        if (!pointBlocked(nx, ny, W, H, obs, TANK_R, 18) && !nearEnemy(nx, ny, TANK_R * 2)) {
-          x = nx; y = ny;
-          if (step === 0) movedAny = true;
-        }
-        for (var pi = 0; pi < paths.length; pi++) {
-          var p = paths[pi];
-          if (step < p.length) {
-            var d = hypot(p[step].x - x, p[step].y - y);
-            if (d < minD) minD = d;
-          }
-        }
-      }
-      var mv = moves[mi];
-      if (sp !== 0 && hypot(x - me.x, y - me.y) < 1) mv = "stop";
-      var score = minD < 45 ? minD * 2 : 90 + Math.min(minD - 45, 25) * 0.4;
-      // A move blocked on its very first step pins the tank against the wall
-      // while the commitment keeps re-picking it; prefer turning in place.
-      if (sp !== 0 && !movedAny) score -= 25;
-      score += hypot(x - me.x, y - me.y) * 0.05;
-      if (pointBlocked(x, y, W, H, obs, TANK_R, 17)) score -= 60;
-      else if (pointBlocked(x, y, W, H, obs, TANK_R + 13, 17)) score -= 8;
-      var bd = Math.min(x, y, W - x, H - y);
-      if (bd < 30) score -= (30 - bd) * 0.5;
-      if (nearEnemy(x, y, TANK_R * 2 + 2)) score -= 50;
-      score += ((x - me.x) * gc + (y - me.y) * gs) * 0.1;
-      if (committed && mv === committed.move && turnOpts[ti].turn === committed.turn &&
-          (committed.turnAmount === undefined ? 1 : committed.turnAmount) === turnOpts[ti].amt) commitScore = score;
-      if (score > bestScore) {
-        bestScore = score;
-        best = { move: mv, turn: turnOpts[ti].turn, turnAmount: turnOpts[ti].amt };
-      }
-    }
-  }
-  if (!best) best = { move: "stop", turn: "none", turnAmount: 1 };
-  // Hysteresis: keep the committed dodge unless another candidate is clearly better,
-  // otherwise mirror-image candidates flip every tick and the tank dodges in place.
-  if (committed && commitScore >= bestScore - 10) best = committed;
-  S.evade = best;
-  S.evadeUntil = tick + 10;
   return best;
 }
 
-function muzzleBlocked(me, ang, W, H, obs) {
-  var c = Math.cos(ang), s = Math.sin(ang);
-  var mx = me.x + c * MUZZLE;
-  var my = me.y + s * MUZZLE;
-  if (mx < BR || mx > W - BR || my < BR || my > H - BR) return true;
-  for (var i = 0; i < obs.length; i++) {
-    if (segRect(me.x, me.y, mx, my, obs[i], BR)) return true;
+function open(x, y, radius, walls) {
+  if (x < radius || y < radius || x > T.width - radius || y > T.height - radius) return false;
+  const sq = radius * radius;
+  const list = walls || T.walls;
+  for (const w of list) {
+    const dx = x < w.x ? w.x - x : x > w.r ? x - w.r : 0;
+    if (dx >= radius) continue;
+    const dy = y < w.y ? w.y - y : y > w.b ? y - w.b : 0;
+    if (dx * dx + dy * dy < sq) return false;
   }
-  return false;
+  return true;
 }
 
-function shotEval(me, ang, W, H, obsE, enemies) {
-  var c = Math.cos(ang), s = Math.sin(ang);
-  var mx = me.x + c * MUZZLE;
-  var my = me.y + s * MUZZLE;
-  var fx = me.x + c * 25, fy = me.y + s * 25;
-  var bx = me.x - c * 25, by = me.y - s * 25;
-  var safe = true, hit = false;
-  simBullet(mx, my, c * BULLET_SPEED, s * BULLET_SPEED, W, H, obsE, 200, function (x, y, i) {
-    if (i > 2 && (hypot(x - me.x, y - me.y) < 30 ||
-        hypot(x - fx, y - fy) < HIT_DIST ||
-        hypot(x - bx, y - by) < HIT_DIST)) {
-      safe = false;
-      return true;
+function wallHit(x, y, vx, vy, span, bounds) {
+  let end = span, mask = 0;
+  const tx = vx ? ((vx > 0 ? T.width - SHELL : SHELL) - x) / vx : Infinity;
+  const ty = vy ? ((vy > 0 ? T.height - SHELL : SHELL) - y) / vy : Infinity;
+  if (bounds && tx >= -1e-9 && tx <= end) { end = max(0, tx); mask = 1; }
+  if (bounds && ty >= -1e-9 && ty <= end + 1e-9) {
+    mask = abs(end - ty) <= 1e-9 ? mask | 2 : 2;
+    end = max(0, min(end, ty));
+  }
+  const ix = vx ? 1 / vx : 0, iy = vy ? 1 / vy : 0;
+  for (const w of T.reflectors) {
+    if ((!vx && (x < w.x || x > w.r)) || (!vy && (y < w.y || y > w.b))) continue;
+    const left = vx ? ((vx > 0 ? w.x : w.r) - x) * ix : -Infinity;
+    const top = vy ? ((vy > 0 ? w.y : w.b) - y) * iy : -Infinity;
+    const enter = max(left, top);
+    if (enter < -1e-9 || enter > end) continue;
+    const right = vx ? ((vx > 0 ? w.r : w.x) - x) * ix : Infinity;
+    const bottom = vy ? ((vy > 0 ? w.b : w.y) - y) * iy : Infinity;
+    if (enter > min(right, bottom) || min(right, bottom) < 0) continue;
+    end = max(0, enter);
+    mask = (left >= top - 1e-9 ? 1 : 0) | (top >= left - 1e-9 ? 2 : 0);
+  }
+  return { end, mask };
+}
+
+function visible(x, y, u, v) {
+  for (const w of T.reflectors) {
+    if (x >= w.x && x <= w.r && y >= w.y && y <= w.b) return false;
+  }
+  return wallHit(x, y, u - x, v - y, 1, false).mask === 0;
+}
+
+function trace(x, y, vx, vy, horizon) {
+  const legs = [];
+  let start = 0;
+  for (let i = 0; i < 14 && start < horizon; i++) {
+    const hit = wallHit(x, y, vx, vy, horizon - start, true);
+    const end = start + hit.end;
+    legs.push({ x, y, vx, vy, start, end, reflected: i > 0 });
+    if (!hit.mask) return legs;
+    x += vx * hit.end;
+    y += vy * hit.end;
+    if (hit.mask & 1) vx = -vx;
+    if (hit.mask & 2) vy = -vy;
+    x += sign(vx) * 1e-7;
+    y += sign(vy) * 1e-7;
+    start = end;
+  }
+  return legs;
+}
+
+function miss2(x, y, vx, vy, t) {
+  const s2 = vx * vx + vy * vy;
+  const at = s2 > 1e-12 ? clamp(-(x * vx + y * vy) / s2, 0, t) : 0;
+  const dx = x + vx * at, dy = y + vy * at;
+  return dx * dx + dy * dy;
+}
+
+function buildGrid() {
+  const cols = ceil(T.width / CELL), rows = ceil(T.height / CELL);
+  const pass = new Uint8Array(cols * rows), links = new Uint8Array(pass.length);
+  const cx = i => (i % cols + 0.5) * CELL;
+  const cy = i => (floor(i / cols) + 0.5) * CELL;
+  for (let i = 0; i < pass.length; i++) pass[i] = open(cx(i), cy(i), BODY + 2) ? 1 : 0;
+  for (let i = 0; i < pass.length; i++) {
+    if (!pass[i]) continue;
+    if (i % cols !== 0 && pass[i - 1] && open(cx(i) - CELL / 2, cy(i), BODY + 2)) {
+      links[i] |= 1; links[i - 1] |= 2;
     }
-    // Bullets live forever: a miss is a future self-hit, so require predicted contact.
-    if (!hit && i < 150) {
-      var t = (i + 1) * DT;
-      for (var k = 0; k < enemies.length; k++) {
-        var e = enemies[k];
-        var ex = clamp(e.x + e.vx * t, 0, W), ey = clamp(e.y + e.vy * t, 0, H);
-        if (hypot(x - ex, y - ey) < HIT_DIST + 4) { hit = true; break; }
+    if (i >= cols && pass[i - cols] && open(cx(i), cy(i) - CELL / 2, BODY + 2)) {
+      links[i] |= 4; links[i - cols] |= 8;
+    }
+  }
+  T.grid = { cols, rows, pass, links, cx, cy };
+}
+
+function nearestCell(grid, x, y) {
+  const col = clamp(floor(x / CELL), 0, grid.cols - 1);
+  const row = clamp(floor(y / CELL), 0, grid.rows - 1);
+  let best = -1, bestD = Infinity;
+  for (let j = max(0, row - 2); j <= min(grid.rows - 1, row + 2); j++) {
+    for (let k = max(0, col - 2); k <= min(grid.cols - 1, col + 2); k++) {
+      const i = j * grid.cols + k;
+      if (!grid.pass[i]) continue;
+      const d = (grid.cx(i) - x) ** 2 + (grid.cy(i) - y) ** 2;
+      if (d < bestD) { best = i; bestD = d; }
+    }
+  }
+  return best;
+}
+
+function routeHeading(me, gx, gy, key, tick) {
+  if (!T.grid) buildGrid();
+  const grid = T.grid;
+  const goal = nearestCell(grid, gx, gy), start = nearestCell(grid, me.x, me.y);
+  if (goal < 0 || start < 0) return atan2(gy - me.y, gx - me.x);
+  if (!M.route || M.route.key !== key || (M.route.goal !== goal && tick - M.route.tick >= 6)) {
+    const dist = new Int16Array(grid.pass.length).fill(-1);
+    const queue = new Int16Array(grid.pass.length);
+    const offsets = [-1, 1, -grid.cols, grid.cols];
+    let head = 0, tail = 1;
+    dist[goal] = 0; queue[0] = goal;
+    while (head < tail) {
+      const c = queue[head++];
+      for (let k = 0; k < 4; k++) {
+        if (!(grid.links[c] & (1 << k))) continue;
+        const n = c + offsets[k];
+        if (dist[n] >= 0) continue;
+        dist[n] = dist[c] + 1;
+        queue[tail++] = n;
       }
     }
-    return false;
-  });
-  return { safe: safe, hit: hit };
+    M.route = { dist, goal, tick, key };
+  }
+  const dist = M.route.dist;
+  let waypoint = start, best = -Infinity;
+  const sr = floor(start / grid.cols), sc = start % grid.cols;
+  for (let j = max(0, sr - 4); j <= min(grid.rows - 1, sr + 4); j++) {
+    for (let i = max(0, sc - 4); i <= min(grid.cols - 1, sc + 4); i++) {
+      const c = j * grid.cols + i;
+      if (dist[c] < 0 || dist[c] >= dist[start]) continue;
+      const dx = grid.cx(c) - me.x, dy = grid.cy(c) - me.y;
+      const length = hypot(dx, dy);
+      const score = (dist[start] - dist[c]) - length / 75;
+      if (score <= best || length < 5) continue;
+      const n = ceil(length / 8);
+      let valid = true;
+      for (let s = 1; s <= n; s++) {
+        if (!open(me.x + dx * s / n, me.y + dy * s / n, BODY + 0.5)) { valid = false; break; }
+      }
+      if (valid) { best = score; waypoint = c; }
+    }
+  }
+  if (waypoint === start && hypot(grid.cx(start) - me.x, grid.cy(start) - me.y) < 5) {
+    return atan2(gy - me.y, gx - me.x);
+  }
+  return atan2(grid.cy(waypoint) - me.y, grid.cx(waypoint) - me.x);
 }
 
-function bankAngle(me, px, py, W, H, obs, obsE) {
-  var mirrors = [
-    { x: 2 * BR - px, y: py },
-    { x: 2 * (W - BR) - px, y: py },
-    { x: px, y: 2 * BR - py },
-    { x: px, y: 2 * (H - BR) - py }
-  ];
-  for (var i = 0; i < mirrors.length; i++) {
-    var ang = Math.atan2(mirrors[i].y - me.y, mirrors[i].x - me.x);
-    if (muzzleBlocked(me, ang, W, H, obs)) continue;
-    var c = Math.cos(ang), s = Math.sin(ang);
-    var mx = me.x + c * MUZZLE;
-    var my = me.y + s * MUZZLE;
-    var hit = false;
-    simBullet(mx, my, c * BULLET_SPEED, s * BULLET_SPEED, W, H, obsE, 60, function (x, y, idx) {
-      if (idx > 3 && hypot(x - px, y - py) < HIT_DIST) { hit = true; return true; }
-      return false;
+function synchronize(me, tick) {
+  if (!M || tick <= M.tick || tick - M.tick > 6) {
+    M = { enemies: new Map(), lag: 0, drive: 0, delta: 0, previous: 0, tick: tick - 1,
+          mode: "fight", modeTick: -99, myDamage: 0, takenHits: 0, deadLoss: 0,
+          prevBullets: new Map(), prevHp: new Map(), prevMyHp: undefined,
+          wait: 0, route: null, plan: null, fire: false };
+  } else if (tick === M.tick + 1) {
+    const actual = wrap(me.angle - M.angle);
+    if (abs(M.delta - M.previous) > 0.001) {
+      if (abs(actual - M.previous) < 1e-5) M.lag = 1;
+      if (abs(actual - M.delta) < 1e-5) M.lag = 0;
+    }
+  } else {
+    M.drive = M.delta = M.previous = 0;
+    M.lag = 0;
+    M.plan = null;
+    M.route = null;
+  }
+  M.tick = tick;
+  M.angle = me.angle;
+}
+
+function canDrive(x, y, enemies, walls) {
+  if (!open(x, y, BODY, walls)) return false;
+  for (const e of enemies) {
+    if ((x - e.x) ** 2 + (y - e.y) ** 2 < 4 * BODY * BODY) return false;
+  }
+  return true;
+}
+
+function pendingPose(me, enemies) {
+  if (!M.lag) return me;
+  const angle = wrap(me.angle + M.delta);
+  const x = me.x + DRIVE * M.drive * cos(angle);
+  const y = me.y + DRIVE * M.drive * sin(angle);
+  const moved = canDrive(x, y, enemies);
+  return { angle, hp: me.hp, x: moved ? x : me.x, y: moved ? y : me.y,
+    cooldown: M.fire ? 0.6 : max(0, me.cooldown - 1 / 30) };
+}
+
+function track(input, me, tick, bullets, selfId) {
+  const tracks = new Map();
+  const seen = new Set();
+  for (const b of bullets) seen.add(b.id);
+  for (const [id, b] of M.prevBullets) {
+    if (seen.has(id) || b.ownerId !== selfId) continue;
+    let credited = false;
+    for (const raw of input) {
+      const lastHp = M.prevHp.get(raw.id);
+      if (lastHp !== undefined && raw.hp < lastHp && hypot(b.x - raw.x, b.y - raw.y) < 40) {
+        M.myDamage++; credited = true; break;
+      }
+    }
+  }
+  M.prevBullets = new Map();
+  for (const b of bullets) M.prevBullets.set(b.id, b);
+  for (const raw of input) M.prevHp.set(raw.id, raw.hp);
+
+  for (const raw of input) {
+    const last = M.enemies.get(raw.id);
+    const gap = last ? tick - last.tick : 0;
+    let vx = gap ? (raw.x - last.raw.x) / gap : 0;
+    let vy = gap ? (raw.y - last.raw.y) / gap : 0;
+    if (vx * vx + vy * vy > DRIVE * DRIVE + 0.01) vx = vy = 0;
+    const stable = last && vx * last.vx + vy * last.vy > 6 ? last.stable + gap : 0;
+    const x = raw.x + M.lag * vx, y = raw.y + M.lag * vy;
+    const range = hypot(x - me.x, y - me.y);
+    let fired = last ? last.fired : -Infinity;
+    const ux = cos(raw.angle), uy = sin(raw.angle);
+    for (const b of bullets) {
+      if (b.ownerId !== raw.id) continue;
+      if (abs(b.x - raw.x - (MUZZLE + SPEED) * ux) < 0.01 &&
+          abs(b.y - raw.y - (MUZZLE + SPEED) * uy) < 0.01 &&
+          b.vx * ux + b.vy * uy > 299.99) { fired = tick - 1; break; }
+    }
+    const reload = max(0, fired + 18 - tick - M.lag);
+    const turn = gap ? wrap(raw.angle - last.raw.angle) / gap : 0;
+    const curve = stable && last.turn * turn > 0 ? (last.turn + turn) / 2 : 0;
+    tracks.set(raw.id, {
+      raw, tick, x, y, vx, vy, stable, range, fired, reload, turn, curve, id: raw.id, hp: raw.hp,
+      clear: visible(me.x, me.y, x, y),
+      bearing: atan2(y - me.y, x - me.x),
+      facing: abs(wrap(atan2(me.y - y, me.x - x) - raw.angle))
     });
-    if (hit && shotEval(me, ang, W, H, obsE, []).safe) return ang;
   }
-  return null;
+  for (const [id, last] of M.enemies) {
+    if (!tracks.has(id)) M.deadLoss += 4 - last.raw.hp;
+  }
+  M.enemies = tracks;
+  return [...tracks.values()];
 }
 
-function navAngle(me, wx, wy, W, H, obs) {
-  var base = Math.atan2(wy - me.y, wx - me.x);
-  var offsets = [0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.3, -2.3, Math.PI];
-  for (var i = 0; i < offsets.length; i++) {
-    var a = angNorm(base + offsets[i]);
-    if (lookaheadClear(me.x, me.y, a, W, H, obs)) return a;
+function intercept(me, e, bankLength) {
+  let dx = e.x - me.x, dy = e.y - me.y;
+  const bend = e.curve * min(2.5, e.range / 24);
+  const vx = e.vx * cos(bend) - e.vy * sin(bend);
+  const vy = e.vy * cos(bend) + e.vx * sin(bend);
+  const trust = (0.52 + 0.48 * min(1, e.stable / 7)) *
+    (1 - min(0.25, abs(bend) * 0.6)) * clamp(1.24 - e.range / 700, 0.62, 1);
+  let t = 0;
+  for (let i = 0; i < (bankLength ? 1 : 3); i++) {
+    const length = bankLength || hypot(dx, dy);
+    t = min(36, max(1, (length - MUZZLE) / SPEED + 0.5)) * trust;
+    dx = e.x - me.x + t * vx;
+    dy = e.y - me.y + t * vy;
   }
-  return base;
+  for (let step = min(t, 3); step <= t; step = min(step + 3, t)) {
+    if (!open(e.x + vx * step, e.y + vy * step, BODY)) { t = max(0, step - 3); break; }
+    if (step === t) break;
+  }
+  return { x: e.x + vx * t, y: e.y + vy * t };
 }
 
-function coverPoint(me, enemies, W, H, obs) {
-  var best = null, bestScore = -1e9;
-  for (var k = 0; k < 8; k++) {
-    var a = k * Math.PI / 4 + 0.35;
-    var cx = me.x + Math.cos(a) * 115;
-    var cy = me.y + Math.sin(a) * 115;
-    if (pointBlocked(cx, cy, W, H, obs, TANK_R + 2, 20)) continue;
-    if (nearEnemy(cx, cy, TANK_R * 2 + 4)) continue;
-    var score = 0, minD = 1e9;
-    for (var i = 0; i < enemies.length; i++) {
-      var e = enemies[i];
-      var d = hypot(cx - e.x, cy - e.y);
-      if (d < minD) minD = d;
-      if (!clearPath(cx, cy, e.x, e.y, obs, BR)) score += 160;
-    }
-    score += Math.min(minD, 400) * 0.4;
-    if (score > bestScore) { bestScore = score; best = { x: cx, y: cy }; }
+function bankShot(me, p) {
+  let best = null, cost = Infinity;
+  function mirror(vertical, face, lo, hi) {
+    const a = vertical ? me.x : me.y;
+    const b = vertical ? p.x : p.y;
+    if ((a - face) * (b - face) <= 0) return;
+    const u = vertical ? me.y : me.x;
+    const v = vertical ? p.y : p.x;
+    const span = 2 * face - a - b;
+    const f = (face - a) / span;
+    const cross = u + (v - u) * f;
+    if (cross < lo + 3 || cross > hi - 3) return;
+    const length = hypot(span, v - u);
+    if (length > 620 || length * f < MUZZLE + 4) return;
+    const dx = vertical ? span : v - u, dy = vertical ? v - u : span;
+    const angle = atan2(dy, dx);
+    const score = length + 50 * abs(wrap(angle - me.angle));
+    if (score >= cost) return;
+    const hit = wallHit(me.x, me.y, dx, dy, 1, true);
+    if (hit.mask !== (vertical ? 1 : 2) || abs(hit.end - f) > 1e-6) return;
+    const x = me.x + dx * (f - 1e-6), y = me.y + dy * (f - 1e-6);
+    if (!visible(x, y, p.x, p.y)) return;
+    cost = score;
+    best = { angle, length, bank: true };
+  }
+  mirror(true, SHELL, 0, T.height);
+  mirror(true, T.width - SHELL, 0, T.height);
+  mirror(false, SHELL, 0, T.width);
+  mirror(false, T.height - SHELL, 0, T.width);
+  for (const w of T.reflectors) {
+    mirror(true, me.x < w.x ? w.x : w.r, w.y, w.b);
+    mirror(false, me.y < w.y ? w.y : w.b, w.x, w.r);
   }
   return best;
+}
+
+function selectTarget(me, enemies, ctx) {
+  let best = null, cost = Infinity;
+  for (const e of enemies) {
+    const p = intercept(me, e);
+    if (visible(me.x, me.y, p.x, p.y)) {
+      e.aim = { angle: atan2(p.y - me.y, p.x - me.x), length: hypot(p.x - me.x, p.y - me.y), bank: false };
+    } else if (e.clear) {
+      e.aim = { angle: e.bearing, length: e.range, bank: false };
+    } else if (e.range < 600) {
+      const first = bankShot(me, p);
+      e.aim = first && first.length > e.range + 40 && e.stable >= 3
+        ? bankShot(me, intercept(me, e, first.length)) : first;
+    }
+    const turn = abs(wrap((e.aim ? e.aim.angle : e.bearing) - me.angle));
+    const distance = e.aim ? e.aim.length * 0.6 + e.range * 0.4 : e.range;
+    let score = distance + turn * 42 + (e.aim ? (e.aim.bank ? 85 : 0) : 235)
+      - (e.clear ? e.reload * 1.4 : 0) + e.hp * 43 - (e.id === M.target ? 49 : 0)
+      - (e.clear && e.range < 180 ? 90 : 0);
+    if (e.hp === 1) score -= 55;
+    if (ctx.zoneHolder === e.id && ctx.zoneWanted) score -= 70;
+    if (score < cost) { cost = score; best = e; }
+  }
+  M.target = best ? best.id : null;
+  return best;
+}
+
+function incoming(bullets, me) {
+  const horizon = LOOK + M.lag;
+  const nearby = [];
+  const reach = (SPEED + DRIVE) * horizon + 34;
+  for (const b of bullets) {
+    const d2 = (me.x - b.x) ** 2 + (me.y - b.y) ** 2;
+    if (d2 < reach * reach) nearby.push({ b, d2 });
+  }
+  if (nearby.length > 48) {
+    nearby.sort((a, b) => a.d2 - b.d2);
+    nearby.length = 48;
+  }
+  const threats = [];
+  for (const { b } of nearby) {
+    const legs = trace(b.x, b.y, b.vx / 30, b.vy / 30, horizon);
+    const segments = [];
+    let priority = Infinity;
+    for (const p of legs) {
+      const rx = p.x - me.x, ry = p.y - me.y;
+      if (miss2(rx, ry, p.vx, p.vy, p.end - p.start) > (34 + DRIVE * p.end) ** 2) continue;
+      for (let k = max(M.lag, floor(p.start)); k < p.end; k++) {
+        const t = max(p.start, k);
+        const dt = min(p.end, k + 1) - t;
+        const x = p.x + p.vx * (t - p.start), y = p.y + p.vy * (t - p.start);
+        const i = k + 1 - M.lag;
+        const d2 = miss2(x - me.x, y - me.y, p.vx, p.vy, dt);
+        if (d2 > (34 + i * DRIVE) ** 2) continue;
+        priority = min(priority, i + max(0, sqrt(d2) - IMPACT) * 0.45);
+        segments.push({ i, x, y, vx: p.vx, vy: p.vy, dt });
+      }
+    }
+    if (segments.length) threats.push({ segments, priority });
+  }
+  threats.sort((a, b) => a.priority - b.priority);
+  return threats.slice(0, 18);
+}
+
+const pathX = new Float64Array(LOOK + 1);
+const pathY = new Float64Array(LOOK + 1);
+const chosenX = new Float64Array(LOOK + 1);
+const chosenY = new Float64Array(LOOK + 1);
+
+function pathRisk(threats) {
+  let total = 0;
+  for (const threat of threats) {
+    let peak = 0;
+    for (const s of threat.segments) {
+      const x = s.x - pathX[s.i], y = s.y - pathY[s.i];
+      if (abs(x) > 44 || abs(y) > 44) continue;
+      const d2 = miss2(x, y, s.vx, s.vy, s.dt);
+      if (d2 > 34 * 34) continue;
+      const d = sqrt(d2);
+      const urgency = 1 / (1 + 0.013 * s.i * s.i);
+      if (d <= IMPACT) { peak = 10 + (22 + (IMPACT - d) * 0.4) * urgency; break; }
+      peak = max(peak, (34 - d) ** 2 * 0.026 * urgency);
+    }
+    total += peak;
+  }
+  return total;
+}
+
+function steer(me, enemies, target, threats, ctx, tick) {
+  const aim = target ? target.aim : null;
+  const ready = me.cooldown <= 1 / 30;
+  const mode = ctx.mode;
+  let heading, navigating, standOff = 0, goalX = 0, goalY = 0;
+  const flanked = enemies.some(e => e !== target && e.clear && e.range < 300);
+  const assault = ctx.assault;
+  if (mode === "repair") {
+    goalX = ctx.pack.x; goalY = ctx.pack.y;
+    heading = visible(me.x, me.y, goalX, goalY) ? atan2(goalY - me.y, goalX - me.x)
+      : routeHeading(me, goalX, goalY, "pack" + ctx.pack.id, tick);
+    navigating = true;
+  } else if (mode === "hold" || mode === "take") {
+    goalX = ctx.zone.x; goalY = ctx.zone.y;
+    const dz = hypot(me.x - goalX, me.y - goalY);
+    heading = dz < 30 ? me.angle : visible(me.x, me.y, goalX, goalY)
+      ? atan2(goalY - me.y, goalX - me.x) : routeHeading(me, goalX, goalY, "zone", tick);
+    navigating = dz >= 30;
+  } else if (mode === "safe") {
+    let cx = 0, cy = 0, n = 0;
+    for (const e of enemies) { if (e.range < 500) { cx += e.x; cy += e.y; n++; } }
+    if (n) {
+      const away = atan2(me.y - cy / n, me.x - cx / n);
+      goalX = clamp(me.x + cos(away) * 180, 60, T.width - 60);
+      goalY = clamp(me.y + sin(away) * 180, 60, T.height - 60);
+    } else { goalX = me.x; goalY = me.y; }
+    heading = routeHeading(me, goalX, goalY, "safe", tick);
+    navigating = true;
+  } else {
+    const opening = !flanked && me.hp > 1 && target && (target.reload > 9 || target.facing > 2.1);
+    standOff = (me.hp === 1 && !assault) || flanked ? 224 : assault ? 110 : opening ? 138 : 184;
+    heading = target && target.clear ? target.bearing
+      : target ? routeHeading(me, target.x, target.y, "t" + target.id, tick) : me.angle;
+    navigating = !target || !target.clear;
+  }
+  const ux = cos(heading), uy = sin(heading);
+  const reach = LOOK * DRIVE;
+  const pad = reach + BODY;
+  const localWalls = T.walls.filter(w => w.x <= me.x + pad && w.r >= me.x - pad &&
+    w.y <= me.y + pad && w.b >= me.y - pad);
+  const localTanks = enemies.filter(e => e.range <= reach + BODY * 2);
+  const assigned = aim ? aim.angle : heading;
+  const turnNeed = abs(wrap(assigned - me.angle));
+  let wantAim = !aim ? 0.2 : (ready ? 2.6 : me.cooldown < 0.22 ? 1.5 : 0.5);
+  if (mode === "repair") wantAim *= 0.5;
+  if (mode === "safe") wantAim *= 0.4;
+  const riskW = mode === "safe" ? 1.7 : assault ? 0.75 : 1;
+  let best = null, value = -Infinity;
+
+  function consider(facing, drive, change, next, exit) {
+    change = change || 0; next = next === undefined ? drive : next; exit = exit === undefined ? facing : exit;
+    let x = me.x, y = me.y, angle = me.angle;
+    let error = wrap(facing - angle);
+    const delta = clamp(error, -TURN, TURN);
+    let blocked = 0, dx = 0, dy = 0;
+    for (let i = 1; i <= LOOK; i++) {
+      if (change && i === change + 1 && exit !== facing) error = wrap(exit - angle);
+      const correction = clamp(error, -TURN, TURN);
+      error -= correction;
+      angle += correction;
+      if (i === 1 || correction !== 0) { dx = DRIVE * cos(angle); dy = DRIVE * sin(angle); }
+      const gear = change && i > change ? next : drive;
+      if (gear) {
+        const nx = x + dx * gear, ny = y + dy * gear;
+        if (canDrive(nx, ny, localTanks, localWalls)) { x = nx; y = ny; }
+        else if (i === 1) return;
+        else blocked++;
+      }
+      pathX[i] = x; pathY[i] = y;
+    }
+    const risk = pathRisk(threats);
+    const moved = hypot(x - me.x, y - me.y);
+    const remaining = abs(wrap(assigned - me.angle - delta));
+    const aimNow = aim && ready && remaining < 1e-6;
+    let score = -risk * riskW + min(moved, 45) * 0.006 - blocked * 0.026;
+    score -= max(0, 39 - clearance(x, y)) * 0.028;
+    score += wantAim * (turnNeed - remaining);
+    if (aimNow) score += aim.bank ? 0.63 : 0.97;
+    if (mode === "hold" || mode === "take") {
+      const endD = hypot(x - ctx.zone.x, y - ctx.zone.y);
+      const startD = hypot(me.x - ctx.zone.x, me.y - ctx.zone.y);
+      if (endD <= ctx.zone.radius - 4) score += 0.9;
+      if (startD > ctx.zone.radius - 4) score += (startD - endD) * 0.02;
+      else score -= max(0, endD - startD) * 0.03;
+    } else if (mode === "repair") {
+      const endD = hypot(x - ctx.pack.x, y - ctx.pack.y);
+      if (endD <= ctx.pack.radius - 2) score += 1.3;
+      score += ((x - me.x) * ux + (y - me.y) * uy) * 0.022;
+    } else if (navigating) {
+      score += ((x - me.x) * ux + (y - me.y) * uy) * 0.019;
+    } else if (target) {
+      const dist = hypot(target.x - x, target.y - y);
+      score += (abs(target.range - standOff) - abs(dist - standOff)) * 0.011;
+    }
+    for (const e of enemies) {
+      if (e.range > 340) continue;
+      const dist = hypot(e.x - x, e.y - y);
+      const exposed = e.clear && e.facing < 1.2 && e.reload < 9;
+      const radius = exposed ? 173 : e.clear ? (e.reload > 9 ? 121 : 141) : 93;
+      score -= max(0, radius - dist) * (exposed ? 0.037 : 0.018);
+      if (exposed) {
+        const side = abs((x - me.x) * (e.y - me.y) - (y - me.y) * (e.x - me.x)) / e.range;
+        score += min(36, side) * (e.range < 210 ? 0.014 : 0.006);
+      }
+      if (e !== target && e.clear && dist < 225 && !visible(x, y, e.x, e.y)) score += 0.32;
+    }
+    if (drive === M.drive) score += 0.055;
+    if (delta * M.delta < 0) score -= 0.035;
+    if (score <= value) return;
+    value = score;
+    if (ready && aim) { chosenX.set(pathX); chosenY.set(pathY); }
+    best = { delta, drive, facing, change, next, exit, risk, x: pathX[1], y: pathY[1] };
+  }
+
+  const last = M.plan;
+  if (last) {
+    if (last.change === 1) consider(last.exit, last.next);
+    else consider(last.facing, last.drive, max(0, last.change - 1), last.next, last.exit);
+  }
+  for (const drive of [1, -1, 0]) {
+    consider(assigned, drive);
+    if (drive) {
+      consider(me.angle, drive);
+      consider(drive > 0 ? heading : heading + PI, drive);
+      for (const offset of [-1.65, -0.85, -0.42, 0.42, 0.85, 1.65]) {
+        consider(me.angle + offset, drive);
+      }
+    }
+  }
+  if (best && best.risk > 0.32) {
+    for (const offset of [-1.9, 0, 1.9]) {
+      const facing = me.angle + offset;
+      for (const drive of [-1, 1]) {
+        consider(facing, 0, 3, drive);
+        consider(facing, drive, 5, 0);
+        for (const change of [2, 5, 8, 11]) consider(facing, drive, change, -drive);
+      }
+    }
+  }
+  if (best && best.risk > 0.8) {
+    const first = best;
+    for (const cut of [3, 7, 11]) {
+      for (const side of [-1, 1]) {
+        const out = me.angle + side * 1.8;
+        consider(first.facing, first.drive, cut, 1, out);
+        consider(first.facing, first.drive, cut, -1, out);
+        for (const gear of [1, -1]) {
+          consider(out, gear, cut, gear, me.angle - side * 1.2);
+          consider(out, gear, cut, -gear, me.angle - side * 1.2);
+        }
+      }
+    }
+  }
+  return best || { delta: 0, drive: 0, facing: me.angle, change: 0, next: 0, exit: me.angle, risk: 0, x: me.x, y: me.y };
+}
+
+function shouldFire(me, target, plan, ctx) {
+  const aim = target ? target.aim : null;
+  if (!aim || me.cooldown > 1 / 30 || aim.length > 680) return false;
+  const uncertain = (target.stable < 4 && target.vx ** 2 + target.vy ** 2 > 1) ||
+    abs(target.curve) > 0.08;
+  if (uncertain && aim.length > (aim.bank ? 235 : 290) && M.wait < 6) return false;
+  const angle = me.angle + plan.delta;
+  const error = abs(wrap(aim.angle - angle));
+  if (error * aim.length > (aim.bank ? 0.01 : 10)) return false;
+  const ux = cos(angle), uy = sin(angle);
+  const x = plan.x, y = plan.y;
+  const mx = x + MUZZLE * ux, my = y + MUZZLE * uy;
+  if (mx < SHELL || my < SHELL || mx > T.width - SHELL || my > T.height - SHELL ||
+      !visible(x, y, mx, my)) return false;
+  const travel = (aim.length - MUZZLE - DRIVE * plan.drive) / SPEED;
+  const camping = ctx.mode === "hold" || ctx.mode === "take";
+  const horizon = camping ? 90 : max(90, travel + 1);
+  const legs = trace(mx, my, SPEED * ux, SPEED * uy, horizon);
+  const last = legs[aim.bank ? 1 : 0];
+  if (!last || last.start > travel || last.end < travel - 0.01) return false;
+  for (const p of legs) {
+    if (!p.reflected) continue;
+    if (camping && miss2(p.x - ctx.zone.x, p.y - ctx.zone.y, p.vx, p.vy, p.end - p.start) < 34 * 34) return false;
+    if (p.start > 28) {
+      const lateR = camping ? 30 : 26;
+      if (miss2(p.x - x, p.y - y, p.vx, p.vy, p.end - p.start) < lateR * lateR) return false;
+      continue;
+    }
+    const d2 = miss2(p.x - x, p.y - y, p.vx, p.vy, p.end - p.start);
+    if (d2 < (p.start < 14 ? 38 : 28) ** 2) return false;
+    for (let k = floor(p.start); k < min(LOOK, p.end); k++) {
+      const t = max(k, p.start);
+      const dx = p.x + p.vx * (t - p.start) - chosenX[k + 1];
+      const dy = p.y + p.vy * (t - p.start) - chosenY[k + 1];
+      if (miss2(dx, dy, p.vx, p.vy, min(p.end, k + 1) - t) < (IMPACT + 3) ** 2) return false;
+    }
+  }
+  return true;
+}
+
+function leading(me, enemies, ctx) {
+  if (enemies.length + 1 > 2) return false;
+  const e = enemies[0];
+  if (me.hp !== e.hp) return me.hp > e.hp;
+  const theirMax = M.takenHits + M.deadLoss;
+  if (M.myDamage > theirMax) return true;
+  if (M.myDamage < M.takenHits) return false;
+  if (ctx.scores) {
+    const my = ctx.scores[ctx.selfId] || 0;
+    const top = ctx.scores[e.id] || 0;
+    if (my !== top) return my > top;
+  }
+  return false;
+}
+
+function chooseMode(me, enemies, target, ctx, tick) {
+  if (tick >= 2520 && leading(me, enemies, ctx)) return "safe";
+  if (!ctx.strategy) return "fight";
+  const zone = ctx.zone;
+  const zD = hypot(me.x - zone.x, me.y - zone.y);
+  const inside = zD <= zone.radius - 4;
+  let nearest = Infinity, pressClear = false;
+  for (const e of enemies) {
+    nearest = min(nearest, e.range);
+    if (e.clear && e.range < 300 && e.facing < 1.3 && e.reload < 8) pressClear = true;
+  }
+  if (me.hp < 3 && ctx.pack) {
+    const pD = hypot(me.x - ctx.pack.x, me.y - ctx.pack.y);
+    let enemyPackD = Infinity;
+    for (const e of enemies) enemyPackD = min(enemyPackD, hypot(e.x - ctx.pack.x, e.y - ctx.pack.y));
+    const contested = enemyPackD < pD * 0.6 && me.hp > 1;
+    const soon = !ctx.pack.available && ctx.pack.nextSpawnTick !== null &&
+      ctx.pack.nextSpawnTick - tick <= pD / DRIVE + 8 && ctx.pack.nextSpawnTick - tick > 0;
+    if (!contested && ctx.pack.available && (me.hp === 1 || pD < 170) && pD < 460 &&
+        (!pressClear || pD < nearest * 0.7)) return "repair";
+    if (!contested && ctx.pack.available && me.hp === 2 && !pressClear &&
+        pD < 360 && ctx.zoneHolder !== ctx.selfId) return "repair";
+    if (!contested && soon && me.hp <= 2 && pD < 260 && !pressClear) return "repair";
+  }
+  if (ctx.zoneHolder === ctx.selfId) {
+    const approach = enemies.some(e => hypot(e.x - zone.x, e.y - zone.y) < 150);
+    if (!approach && (!pressClear || (inside && nearest > 260))) return "hold";
+    return "fight";
+  }
+  if (!zone.contested && zone.holderId === null && me.hp >= 2 && tick < 2400) {
+    const zoneThreat = enemies.some(e => e.clear &&
+      hypot(e.x - zone.x, e.y - zone.y) < 420 && e.facing < 1.5);
+    const far = enemies.every(e => hypot(e.x - zone.x, e.y - zone.y) > 330);
+    if ((far || !zoneThreat) && (!pressClear || zD < 120)) return "take";
+  }
+  return "fight";
 }
 
 function decide(observation) {
-  var action = { move: "stop", turn: "none", fire: false };
-  try {
-    if (!observation || typeof observation !== "object") return action;
-    var tick = num(observation.tick, 0);
-    var gap = tick - S.lastTick;
-    if (gap <= 0 || gap > 30) {
-      S.prevEnemies = {};
-      S.enemyVel = {};
-      S.still = 0;
-      S.blocked = 0;
-      S.reposUntil = -1;
-      S.evade = null;
-      S.evadeUntil = -1;
-      S.targetId = null;
-      S.paths = {};
-      S.rejectUntil = -1;
-      S.lastTurnDir = 0;
-      S.lastTurnAmt = 1;
+  const self = observation.self;
+  const input = observation.enemies;
+  const tick = observation.tick;
+  const bullets = observation.bullets;
+  const map = observation.map;
+  const selfId = observation.selfId || "qwen";
+  if (!self || self.hp <= 0 || !input || !input.length) return STOP;
+  syncTerrain(map);
+  synchronize(self, tick);
+  if (M.prevMyHp !== undefined && self.hp < M.prevMyHp) M.takenHits += M.prevMyHp - self.hp;
+  M.prevMyHp = self.hp;
+  const me = pendingPose(self, input);
+  const enemies = track(input, me, tick, bullets, selfId);
+  M.wait = me.cooldown > 1 / 30 ? 0 : M.wait + 1;
+
+  const strategy = observation.strategy || null;
+  const ctx = { strategy, selfId, mode: "fight", zone: null, pack: null,
+    zoneHolder: null, zoneWanted: false, scores: null, assault: false };
+  if (strategy) {
+    ctx.zone = strategy.controlZone;
+    ctx.zoneHolder = strategy.controlZone.holderId;
+    ctx.scores = strategy.controlScores;
+    ctx.zoneWanted = true;
+    let bestPack = null, bestVal = Infinity;
+    for (const p of strategy.repairPacks) {
+      if (!p.available && p.nextSpawnTick === null) continue;
+      const d = hypot(me.x - p.x, me.y - p.y);
+      const wait = p.available ? 0 : max(0, p.nextSpawnTick - tick);
+      const val = d + wait * DRIVE * 0.8;
+      if (val < bestVal) { bestVal = val; bestPack = p; }
     }
-
-    var map = observation.map || {};
-    var W = num(map.width, 960), H = num(map.height, 640);
-    var obs = [];
-    if (Object.prototype.toString.call(map.obstacles) === "[object Array]") {
-      for (var i = 0; i < map.obstacles.length && obs.length < 40; i++) {
-        var o = map.obstacles[i];
-        if (!o) continue;
-        var r = { x: num(o.x, 0), y: num(o.y, 0), width: num(o.width, 0), height: num(o.height, 0) };
-        if (r.width > 0 && r.height > 0) obs.push(r);
-      }
-    }
-    var obsE = [];
-    for (var i = 0; i < obs.length; i++) {
-      obsE.push({ x: obs[i].x - BR, y: obs[i].y - BR, width: obs[i].width + 2 * BR, height: obs[i].height + 2 * BR });
-    }
-
-    var s = observation.self;
-    if (!s) { S.lastTick = tick; return action; }
-    var me = {
-      x: num(s.x, W / 2), y: num(s.y, H / 2),
-      angle: angNorm(num(s.angle, 0)),
-      hp: num(s.hp, 3), cooldown: num(s.cooldown, 1)
-    };
-
-    // Old engines ignore turnAmount and always turn the full step; detect that
-    // from one observed tick and fall back to full-amplitude behavior.
-    if (gap === 1 && S.lastTurnDir !== 0 && S.lastTurnAmt < 0.9 &&
-        Math.abs(angDiff(me.angle, S.lastAngle)) > TURN_STEP * S.lastTurnAmt + 0.02) S.fineTurn = false;
-    S.lastAngle = me.angle;
-
-    if (S.lastTick < 0) {
-      S.lastTick = tick;
-      S.lastX = me.x;
-      S.lastY = me.y;
-      simBullet(me.x, me.y, 0, 0, W, H, [], 1, null);
-      evadeAction(me, [], me.angle, W, H, [], 0);
-      shotEval(me, me.angle, W, H, [], []);
-      bankAngle(me, me.x + 100, me.y, W, H, [], []);
-      navAngle(me, me.x + 50, me.y, W, H, []);
-      S.evade = null;
-      S.evadeUntil = -1;
-      return action;
-    }
-
-    var enemies = [];
-    if (Object.prototype.toString.call(observation.enemies) === "[object Array]") {
-      for (var i = 0; i < observation.enemies.length && enemies.length < 8; i++) {
-        var e = observation.enemies[i];
-        if (!e) continue;
-        var en = {
-          id: (typeof e.id === "string") ? e.id : ("e" + i),
-          x: num(e.x, 0), y: num(e.y, 0),
-          angle: angNorm(num(e.angle, 0)), hp: num(e.hp, 3)
-        };
-        var prev = S.prevEnemies[en.id];
-        var nvx = 0, nvy = 0;
-        if (prev && gap > 0 && gap <= 10) {
-          var dt = gap * DT;
-          nvx = (en.x - prev.x) / dt;
-          nvy = (en.y - prev.y) / dt;
-          var vm = hypot(nvx, nvy);
-          if (vm > 110) { nvx *= 110 / vm; nvy *= 110 / vm; }
-        }
-        var old = S.enemyVel[en.id] || { vx: 0, vy: 0 };
-        S.enemyVel[en.id] = { vx: old.vx * 0.4 + nvx * 0.6, vy: old.vy * 0.4 + nvy * 0.6 };
-        S.prevEnemies[en.id] = { x: en.x, y: en.y };
-        en.vx = S.enemyVel[en.id].vx;
-        en.vy = S.enemyVel[en.id].vy;
-        en.dist = hypot(en.x - me.x, en.y - me.y);
-        enemies.push(en);
-      }
-    }
-    AVOID = enemies;
-
-    var bullets = [];
-    if (Object.prototype.toString.call(observation.bullets) === "[object Array]") {
-      for (var i = 0; i < observation.bullets.length; i++) {
-        var b = observation.bullets[i];
-        if (!b) continue;
-        var bn = { id: (typeof b.id === "string" || typeof b.id === "number") ? String(b.id) : ("b" + i),
-                   x: num(b.x, 0), y: num(b.y, 0), vx: num(b.vx, 0), vy: num(b.vy, 0) };
-        bn.d = hypot(bn.x - me.x, bn.y - me.y);
-        if (bn.d < 360) bullets.push(bn);
-      }
-      if (bullets.length > 16) {
-        bullets.sort(function (a, b) { return a.d - b.d; });
-        bullets = bullets.slice(0, 16);
-      }
-    }
-
-    var moved = hypot(me.x - S.lastX, me.y - S.lastY);
-    if (moved < 1.5) S.still++; else S.still = 0;
-    if (S.lastMove !== "stop" && moved < 0.5) S.blocked++; else S.blocked = 0;
-    S.lastX = me.x; S.lastY = me.y;
-    if (S.still > 20 || S.blocked > 6) {
-      S.reposUntil = tick + 35;
-      S.wander = angNorm(S.wander + 2.4);
-      S.still = 0;
-      S.blocked = 0;
-    }
-    S.lastTick = tick;
-
-    var paths = buildPaths(bullets, W, H, obsE, tick, gap);
-    var threat = null;
-    var evadePaths = [];
-    for (var i = 0; i < paths.length; i++) {
-      var p = paths[i], md = 1e9, firstHit = -1;
-      for (var j = 0; j < p.length; j++) {
-        var dj = hypot(p[j].x - me.x, p[j].y - me.y);
-        if (dj < md) md = dj;
-        if (firstHit < 0 && dj < 44) firstHit = j;
-      }
-      if (firstHit >= 0) {
-        var tj = firstHit * DT;
-        if (!threat || tj < threat.t) threat = { t: tj, vx: p[firstHit].vx, vy: p[firstHit].vy };
-      }
-      if (md < 160) evadePaths.push(p);
-    }
-
-    var nearObs = [];
-    for (var i = 0; i < obs.length; i++) {
-      var r = obs[i];
-      if (r.x < me.x + 90 && r.x + r.width > me.x - 90 &&
-          r.y < me.y + 90 && r.y + r.height > me.y - 90) nearObs.push(r);
-    }
-
-    var target = null, bestScore = 1e9;
-    for (var i = 0; i < enemies.length; i++) {
-      var e = enemies[i];
-      var toE = Math.atan2(e.y - me.y, e.x - me.x);
-      var score = e.dist + e.hp * 160 + Math.abs(angDiff(toE, me.angle)) * 50;
-      if (!clearPath(me.x, me.y, e.x, e.y, obs, BR)) score += 130;
-      var toMe = Math.atan2(me.y - e.y, me.x - e.x);
-      if (Math.abs(angDiff(toMe, e.angle)) < 0.3) score -= 70;
-      if (e.id === S.targetId) score -= 60;
-      if (score < bestScore) { bestScore = score; target = e; }
-    }
-    if (target && target.id !== S.targetId) S.rejectUntil = -1;
-    S.targetId = target ? target.id : null;
-
-    var aimAngle = me.angle, losClear = false, bank = null;
-    var px = me.x, py = me.y;
-    if (target) {
-      var t = target.dist / BULLET_SPEED;
-      px = target.x; py = target.y;
-      for (var k = 0; k < 3; k++) {
-        px = clamp(target.x + target.vx * t, 0, W);
-        py = clamp(target.y + target.vy * t, 0, H);
-        t = hypot(px - me.x, py - me.y) / BULLET_SPEED;
-      }
-      aimAngle = Math.atan2(py - me.y, px - me.x);
-      losClear = clearPath(me.x, me.y, px, py, obs, BR);
-      if (!losClear && hypot(target.vx, target.vy) < 40 &&
-          clearPath(me.x, me.y, target.x, target.y, obs, BR)) {
-        px = target.x; py = target.y;
-        aimAngle = Math.atan2(py - me.y, px - me.x);
-        losClear = true;
-      }
-      if (!losClear && me.cooldown <= 0 && target.dist < 430 && target.dist > 90) {
-        bank = bankAngle(me, px, py, W, H, obs, obsE);
-      }
-    }
-
-    var fireTol = target ? clamp(HIT_DIST / Math.max(target.dist, 1), 0.05, 0.26) : 0.1;
-    var heading = me.angle;
-    var moveMode = "stop";
-    var fireIntent = "none";
-
-    var wantShoot = target && me.cooldown <= 0 && target.dist < 480 &&
-                    (losClear || bank !== null || target.dist < 90);
-
-    if (threat && threat.t < 1.5) {
-      var goalAngle = target ? Math.atan2(me.y - target.y, me.x - target.x)
-                             : angNorm(S.wander + tick * 0.003);
-      if (tick < S.reposUntil) goalAngle = angNorm(goalAngle + 1.2);
-      var ev = evadeAction(me, evadePaths, goalAngle, W, H, nearObs, tick);
-      action.move = ev.move;
-      action.turn = ev.turn;
-      action.turnAmount = ev.turnAmount;
-      S.lastMove = action.move;
-      S.lastTurnDir = ev.turn === "right" ? 1 : (ev.turn === "left" ? -1 : 0);
-      S.lastTurnAmt = ev.turnAmount;
-      if (wantShoot && threat.t > 0.3 && tick >= S.rejectUntil) {
-        var fa = angNorm(me.angle + (ev.turn === "right" ? TURN_STEP : ev.turn === "left" ? -TURN_STEP : 0) * ev.turnAmount);
-        var wa2 = (bank !== null && !losClear) ? bank : aimAngle;
-        if (Math.abs(angDiff(wa2, fa)) < fireTol && !muzzleBlocked(me, fa, W, H, obs)) {
-          var se = shotEval(me, fa, W, H, obsE, enemies);
-          if (se.safe && (se.hit || wa2 === bank || target.dist < 120)) action.fire = true;
-          else S.rejectUntil = tick + 6;
-        }
-      }
-      return action;
-    }
-
-    if (wantShoot) {
-      heading = (bank !== null && !losClear) ? bank : aimAngle;
-      fireIntent = (bank !== null && !losClear) ? "bank" : "aim";
-      var diffA = angDiff(heading, me.angle);
-      if (Math.abs(diffA) < fireTol) heading = me.angle;
-      var range = 300;
-      if (me.hp <= 1) range = 380;
-      if (target.hp <= 1) range = 220;
-      if (target.dist > range + 40 && lookaheadClear(me.x, me.y, me.angle, W, H, nearObs)) {
-        moveMode = "forward";
-      } else if (target.dist < range - 40 && lookaheadClear(me.x, me.y, me.angle + Math.PI, W, H, nearObs)) {
-        moveMode = "backward";
-      } else {
-        moveMode = "stop";
-      }
-    } else if (target) {
-      var range2 = 300;
-      if (me.hp <= 1) range2 = 380;
-      if (target.hp <= 1) range2 = 220;
-      var closeCount = 0, cx = 0, cy = 0;
-      for (var i = 0; i < enemies.length; i++) {
-        if (enemies[i].dist < 270) { closeCount++; cx += enemies[i].x; cy += enemies[i].y; }
-      }
-      var wp = null;
-      if (me.hp <= 1) wp = coverPoint(me, enemies, W, H, obs);
-      if (!wp && closeCount >= 2) {
-        var awayC = Math.atan2(me.y - cy / closeCount, me.x - cx / closeCount);
-        wp = { x: me.x + Math.cos(awayC) * 150, y: me.y + Math.sin(awayC) * 150 };
-        if (pointBlocked(wp.x, wp.y, W, H, obs, TANK_R + 2, 20)) wp = null;
-      }
-      if (!wp) {
-        if (target.dist > range2 + 70) {
-          wp = { x: target.x, y: target.y };
-        } else if (target.dist < range2 - 70 || tick < S.reposUntil) {
-          var away = Math.atan2(me.y - target.y, me.x - target.x);
-          if (tick < S.reposUntil && Math.abs(target.dist - range2) <= 70) {
-            away = angNorm(away + 1.2);
-          }
-          wp = { x: me.x + Math.cos(away) * 130, y: me.y + Math.sin(away) * 130 };
-        } else {
-          var toT = Math.atan2(target.y - me.y, target.x - me.x);
-          var side = (Math.floor(tick / 70) % 2 === 0) ? 1 : -1;
-          var sa = toT + side * Math.PI / 2;
-          wp = { x: me.x + Math.cos(sa) * 110, y: me.y + Math.sin(sa) * 110 };
-          if (pointBlocked(wp.x, wp.y, W, H, obs, TANK_R + 2, 20)) {
-            sa = toT - side * Math.PI / 2;
-            wp = { x: me.x + Math.cos(sa) * 110, y: me.y + Math.sin(sa) * 110 };
-          }
-        }
-      }
-      // Sidestep out of any enemy's barrel line before it fires.
-      for (var i = 0; i < enemies.length; i++) {
-        var e2 = enemies[i];
-        var ec = Math.cos(e2.angle), es = Math.sin(e2.angle);
-        var rx = me.x - e2.x, ry = me.y - e2.y;
-        var proj = rx * ec + ry * es;
-        if (proj > 0 && proj < 640) {
-          var perp = -rx * es + ry * ec;
-          if (Math.abs(perp) < 48) {
-            var side2 = perp >= 0 ? 1 : -1;
-            wp.x += -es * side2 * 70;
-            wp.y += ec * side2 * 70;
-          }
-        }
-      }
-      wp.x = clamp(wp.x, 70, W - 70);
-      wp.y = clamp(wp.y, 70, H - 70);
-      heading = navAngle(me, wp.x, wp.y, W, H, nearObs);
-      moveMode = "nav";
-      if (me.cooldown <= 0 && losClear) fireIntent = "aim";
-    } else {
-      var wa = angNorm(S.wander + tick * 0.003);
-      var wx = me.x + Math.cos(wa) * 150;
-      var wy = me.y + Math.sin(wa) * 150;
-      if (pointBlocked(wx, wy, W, H, obs, TANK_R + 2, 22)) {
-        S.wander = angNorm(S.wander + 1.3);
-        wa = S.wander;
-        wx = me.x + Math.cos(wa) * 150;
-        wy = me.y + Math.sin(wa) * 150;
-      }
-      if (me.x < 90 || me.x > W - 90 || me.y < 90 || me.y > H - 90) {
-        wx = W / 2 + Math.cos(wa) * 120;
-        wy = H / 2 + Math.sin(wa) * 120;
-      }
-      heading = navAngle(me, clamp(wx, 70, W - 70), clamp(wy, 70, H - 70), W, H, nearObs);
-      moveMode = "nav";
-    }
-
-    var diff = angDiff(heading, me.angle);
-    var turnAmt = 0;
-    var dead = S.fineTurn ? 0.002 : 0.05;
-    if (diff > dead) {
-      action.turn = "right";
-      turnAmt = S.fineTurn ? clamp(diff / TURN_STEP, 0, 1) : 1;
-    } else if (diff < -dead) {
-      action.turn = "left";
-      turnAmt = S.fineTurn ? clamp(-diff / TURN_STEP, 0, 1) : 1;
-    }
-    if (S.fineTurn && action.turn !== "none") action.turnAmount = turnAmt;
-    var moveAng = angNorm(me.angle + (action.turn === "right" ? TURN_STEP : action.turn === "left" ? -TURN_STEP : 0) * turnAmt);
-
-    if (moveMode === "nav") {
-      if (Math.abs(diff) < 1.0) action.move = "forward";
-      else if (Math.abs(diff) > 2.4) action.move = "backward";
-      else action.move = "stop";
-    } else {
-      action.move = moveMode;
-    }
-    // Engine turns before moving: re-check the actual travel heading so a turn
-    // into a wall corner never produces a blocked move.
-    if (action.move === "forward" && !lookaheadClear(me.x, me.y, moveAng, W, H, nearObs)) action.move = "stop";
-    else if (action.move === "backward" && !lookaheadClear(me.x, me.y, moveAng + Math.PI, W, H, nearObs)) action.move = "stop";
-    S.lastMove = action.move;
-
-    if (fireIntent !== "none" && target && me.cooldown <= 0 && tick >= S.rejectUntil) {
-      var fireAngle = angNorm(me.angle + (action.turn === "right" ? TURN_STEP : action.turn === "left" ? -TURN_STEP : 0) * turnAmt);
-      var wantAngle = fireIntent === "bank" ? bank : aimAngle;
-      if (Math.abs(angDiff(wantAngle, fireAngle)) < fireTol && !muzzleBlocked(me, fireAngle, W, H, obs)) {
-        var se2 = shotEval(me, fireAngle, W, H, obsE, enemies);
-        if (se2.safe && (se2.hit || fireIntent === "bank" || target.dist < 120)) action.fire = true;
-        else S.rejectUntil = tick + 6;
-      }
-    }
-
-    S.lastTurnDir = action.turn === "right" ? 1 : (action.turn === "left" ? -1 : 0);
-    S.lastTurnAmt = action.turnAmount === undefined ? 1 : action.turnAmount;
-    return action;
-  } catch (err) {
-    return { move: "stop", turn: "none", fire: false };
+    ctx.pack = bestPack;
   }
+  const target = selectTarget(me, enemies, ctx);
+  let mode = chooseMode(me, enemies, target, ctx, tick);
+  if (mode !== M.mode && tick - M.modeTick < 10 && mode !== "repair" && M.mode !== "repair") {
+    mode = M.mode;
+  } else if (mode !== M.mode) {
+    M.modeTick = tick;
+  }
+  if (mode === "repair" && !ctx.pack) mode = "fight";
+  if ((mode === "hold" || mode === "take") && !ctx.zone) mode = "fight";
+  ctx.mode = mode;
+  M.mode = mode;
+  if (tick >= 2400 && enemies.length === 1 && mode === "fight" && !leading(me, enemies, ctx)) {
+    const e = enemies[0];
+    if (me.hp < e.hp || (me.hp === e.hp && M.myDamage < M.takenHits)) ctx.assault = true;
+  }
+
+  const threats = incoming(bullets, me);
+  const plan = steer(me, enemies, target, threats, ctx, tick);
+  const fire = shouldFire(me, target, plan, ctx);
+  M.plan = plan;
+  M.drive = plan.drive;
+  M.previous = M.delta;
+  M.delta = plan.delta;
+  M.fire = fire;
+  return {
+    move: plan.drive > 0 ? "forward" : plan.drive < 0 ? "backward" : "stop",
+    turn: plan.delta > 0 ? "right" : plan.delta < 0 ? "left" : "none",
+    turnAmount: min(1, abs(plan.delta) / TURN),
+    fire
+  };
 }

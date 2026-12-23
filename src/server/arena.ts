@@ -1,8 +1,10 @@
+import { provenance } from './provenance';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { BOTS, BOT_CATALOG, FIXED_DT, TICK_MS } from '../shared/constants';
-import type { ClientCommand, MatchResult, PublicState, ServerMessage } from '../shared/types';
+import type { ClientCommand, MatchResult, PublicState, Ruleset, ServerMessage } from '../shared/types';
 import { MatchEngine } from '../engine/match';
 import { SandboxPool } from '../sandbox/pool';
 
@@ -14,7 +16,9 @@ export class Arena {
   engine = new MatchEngine(BOTS, 20261203);
   speed = 1;
   mode: 'ffa' | 'duel' = 'ffa';
+  ruleset: Ruleset = 'standard';
   private pool?: SandboxPool;
+  private matchProvenance?: ReturnType<typeof provenance>;
   private selectedBots = BOTS;
   private timer?: NodeJS.Timeout;
   private lastTime = 0;
@@ -60,8 +64,9 @@ export class Arena {
         this.matchToken++;
         this.pool?.stop();
         this.pool = nextPool;
+        this.matchProvenance = provenance(nextPool, 'live');
         this.selectedBots = bots;
-        this.engine = new MatchEngine(bots, command.seed ?? randomInt(0, 0x100000000), this.mode);
+        this.engine = new MatchEngine(bots, command.seed ?? randomInt(0, 0x100000000), this.mode, 0, this.ruleset);
         this.engine.status = 'running';
         this.matchToken++;
         this.lastTime = performance.now();
@@ -92,7 +97,7 @@ export class Arena {
         break;
       case 'reset':
         this.stopTimer();
-        this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode);
+        this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode, 0, this.ruleset);
         this.emitState();
         break;
       case 'speed':
@@ -105,7 +110,15 @@ export class Arena {
         if (command.mode === 'ffa' || command.mode === 'duel') {
           this.stopTimer();
           this.mode = command.mode;
-          this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode);
+          this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode, 0, this.ruleset);
+          this.emitState();
+        }
+        break;
+      case 'ruleset':
+        if ((command.ruleset === 'standard' || command.ruleset === 'strategy') && command.ruleset !== this.ruleset) {
+          this.stopTimer();
+          this.ruleset = command.ruleset;
+          this.engine = new MatchEngine(this.selectedBots, this.engine.seed, this.mode, 0, this.ruleset);
           this.emitState();
         }
         break;
@@ -142,7 +155,14 @@ export class Arena {
     this.emitState();
     if (engine.status === 'finished') {
       this.stopTimer();
-      this.broadcast({ type: 'results', results: [engine.result()] });
+      const result = { ...engine.result(), provenance: this.matchProvenance };
+      try {
+        mkdirSync('results', { recursive: true });
+        writeFileSync(`results/live-${Date.now()}-${engine.seed}.json`, JSON.stringify(result, null, 2));
+      } catch (error) {
+        this.broadcast({ type: 'error', message: `比赛记录保存失败：${String(error)}` });
+      }
+      this.broadcast({ type: 'results', results: [result] });
     }
   }
 

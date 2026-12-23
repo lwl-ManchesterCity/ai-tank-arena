@@ -16,12 +16,51 @@ export interface Obstacle {
   kind: 'steel' | 'brick';
 }
 
+export type Ruleset = 'standard' | 'strategy';
+
+export interface ControlZone {
+  x: number;
+  y: number;
+  radius: number;
+  ticksPerPoint: number;
+  holderId: string | null;
+  contested: boolean;
+  progressTicks: number;
+}
+
+export interface RepairPack {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  available: boolean;
+  nextSpawnTick: number | null;
+  respawnIntervalTicks: number;
+  healAmount: number;
+}
+
+export interface StrategyState {
+  controlZone: ControlZone;
+  repairPacks: RepairPack[];
+  controlScores: Record<string, number>;
+}
+
+export interface BounceEffect {
+  x: number;
+  y: number;
+  tick: number;
+  flipX: boolean;
+  flipY: boolean;
+}
+
 export interface Observation {
   tick: number;
   map: { width: number; height: number; obstacles: Obstacle[] };
   self: { x: number; y: number; angle: number; hp: number; cooldown: number };
   enemies: Array<{ id: string; x: number; y: number; angle: number; hp: number }>;
   bullets: Array<{ id: string; x: number; y: number; vx: number; vy: number; ownerId: string }>;
+  strategy?: StrategyState;
+  selfId?: string;
 }
 
 export interface TankState {
@@ -53,6 +92,8 @@ export interface AlgorithmStats {
   invalidActions: number;
   totalExecutionMs: number;
   averageExecutionMs: number;
+  executionSamples: number;
+  distanceTravelled: number;
   shots: number;
   hits: number;
   damage: number;
@@ -62,6 +103,8 @@ export interface AlgorithmStats {
   blockedMoveTicks: number;
   kills: number;
   survivedSeconds: number;
+  controlPoints: number;
+  repairsCollected: number;
 }
 
 export interface KillEvent {
@@ -78,7 +121,7 @@ export interface BotDefinition {
 }
 
 export interface EngineEvent {
-  type: 'kill' | 'shot' | 'hit' | 'end';
+  type: 'kill' | 'shot' | 'hit' | 'end' | 'control' | 'repair';
   tick: number;
   message: string;
 }
@@ -102,6 +145,9 @@ export interface PublicState {
   stats: Record<string, AlgorithmStats>;
   errors: Record<string, string>;
   mode: 'ffa' | 'duel';
+  ruleset: Ruleset;
+  strategy?: StrategyState;
+  bounceEffects?: BounceEffect[];
   round: number;
   totalRounds: number;
   availableBots?: Array<{ id: string; name: string; color: string; available: boolean }>;
@@ -110,6 +156,7 @@ export interface PublicState {
 export interface MatchResult {
   seed: number;
   mode: 'ffa' | 'duel';
+  ruleset: Ruleset;
   durationSeconds: number;
   ticks: number;
   winnerId: string | null;
@@ -118,6 +165,10 @@ export interface MatchResult {
   kills: KillEvent[];
   botIds: string[];
   peakBullets: number;
+  spawnRotation: number;
+  initialPositions: Array<{ id: string; x: number; y: number; angle: number }>;
+  timeline: EngineEvent[];
+  provenance?: { mode: 'live' | 'batch'; algorithmHashes: Record<string, string>; rulesHash: string };
 }
 
 export type ClientCommand =
@@ -126,6 +177,7 @@ export type ClientCommand =
   | { type: 'resume' }
   | { type: 'reset' }
   | { type: 'speed'; speed: number }
+  | { type: 'ruleset'; ruleset: Ruleset }
   | { type: 'mode'; mode: 'ffa' | 'duel' };
 
 export type ServerMessage =

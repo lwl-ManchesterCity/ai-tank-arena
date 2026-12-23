@@ -1,4 +1,4 @@
-import type { BotDefinition, MatchResult } from '../shared/types';
+import type { BotDefinition, MatchResult, Ruleset } from '../shared/types';
 import { runDeterministicMatch } from './match-runner';
 
 export interface Standing {
@@ -15,6 +15,7 @@ export interface Standing {
 
 export interface TournamentReport {
   mode: 'ffa' | 'duel';
+  ruleset: Ruleset;
   seed: number;
   matches: MatchResult[];
   standings: Standing[];
@@ -22,17 +23,21 @@ export interface TournamentReport {
   reproducible: boolean | null;
 }
 
-export async function runTournament(bots: BotDefinition[], seed: number, mode: 'ffa' | 'duel', repeat = 1, varySeeds = false): Promise<TournamentReport> {
+export async function runTournament(bots: BotDefinition[], seed: number, mode: 'ffa' | 'duel', repeat = 1, varySeeds = false, rotateSpawns = false, ruleset: Ruleset = 'standard'): Promise<TournamentReport> {
   const matches: MatchResult[] = [];
   if (mode === 'ffa') {
-    for (let round = 0; round < repeat; round++) matches.push(await runDeterministicMatch(bots, varySeeds ? (seed + round) >>> 0 : seed, 'ffa'));
+    for (let round = 0; round < repeat; round++) {
+      for (let rotation = 0; rotation < (rotateSpawns ? bots.length : 1); rotation++) {
+        matches.push(await runDeterministicMatch(bots, varySeeds ? (seed + round) >>> 0 : seed, 'ffa', rotation, ruleset));
+      }
+    }
   } else {
     for (let first = 0; first < bots.length; first++) {
       for (let second = first + 1; second < bots.length; second++) {
         const pair = [bots[first], bots[second]];
         for (let round = 0; round < (varySeeds ? repeat : 1); round++) {
           for (let leg = 0; leg < 2; leg++) {
-            matches.push(await runDeterministicMatch(leg === 0 ? pair : [...pair].reverse(), varySeeds ? (seed + round) >>> 0 : seed, 'duel'));
+            matches.push(await runDeterministicMatch(leg === 0 ? pair : [...pair].reverse(), varySeeds ? (seed + round) >>> 0 : seed, 'duel', 0, ruleset));
           }
         }
       }
@@ -63,9 +68,10 @@ export async function runTournament(bots: BotDefinition[], seed: number, mode: '
     winnerId: result.winnerId, ranking: result.ranking, ticks: result.ticks,
     stats: Object.fromEntries(Object.entries(result.stats).map(([id, stats]) => [id, {
       shots: stats.shots, hits: stats.hits, damage: stats.damage, kills: stats.kills, survivedSeconds: stats.survivedSeconds,
+      controlPoints: stats.controlPoints, repairsCollected: stats.repairsCollected,
     }])),
   });
   const ffa = matches.filter((match) => match.mode === 'ffa');
-  const reproducible = varySeeds ? null : ffa.length < 2 || ffa.every((match) => signature(match) === signature(ffa[0]));
-  return { mode, seed, matches, standings, matrix, reproducible };
+  const reproducible = varySeeds || rotateSpawns ? null : ffa.length < 2 || ffa.every((match) => signature(match) === signature(ffa[0]));
+  return { mode, ruleset, seed, matches, standings, matrix, reproducible };
 }

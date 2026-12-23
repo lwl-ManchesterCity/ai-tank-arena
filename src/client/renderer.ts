@@ -1,4 +1,4 @@
-import { BULLET_RADIUS } from '../shared/constants';
+import { BOUNCE_EFFECT_TICKS, BULLET_RADIUS, TICK_RATE } from '../shared/constants';
 import type { PublicState, TankState } from '../shared/types';
 
 const TAU = Math.PI * 2;
@@ -33,7 +33,9 @@ export class BattleRenderer {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, state.width, state.height);
     this.drawMap(state);
+    this.drawStrategy(state);
     for (const obstacle of state.obstacles) this.drawObstacle(obstacle);
+    this.drawBounceEffects(state);
     this.drawHitMarkers(state);
     for (const bullet of state.bullets) this.drawBullet(bullet);
     const orderedTanks = [...state.tanks].sort((a, b) => Number(a.alive) - Number(b.alive) || a.y - b.y);
@@ -57,9 +59,81 @@ export class BattleRenderer {
     ctx.fillRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height);
   }
 
+  private drawStrategy(state: PublicState): void {
+    if (!state.strategy) return;
+    const ctx = this.context;
+    const zone = state.strategy.controlZone;
+    const holder = state.tanks.find((tank) => tank.id === zone.holderId);
+    const color = zone.contested ? '#b67b2d' : holder?.color ?? '#677e9c';
+    ctx.save();
+    ctx.fillStyle = `${color}18`;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.setLineDash([]);
+    if (zone.progressTicks > 0) {
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, -Math.PI / 2, -Math.PI / 2 + TAU * zone.progressTicks / zone.ticksPerPoint); ctx.stroke();
+    }
+    ctx.textAlign = 'center';
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillStyle = '#50617a';
+    ctx.fillText(zone.contested ? '争夺中' : holder ? `${holder.name} 占领` : '控制区', zone.x, zone.y - zone.radius - 8);
+    for (const pack of state.strategy.repairPacks) {
+      ctx.strokeStyle = pack.available ? '#228568' : '#8fa39e';
+      ctx.lineWidth = 1;
+      ctx.setLineDash(pack.available ? [] : [3, 4]);
+      ctx.beginPath(); ctx.arc(pack.x, pack.y, pack.radius, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = pack.available ? '#e6f5ed' : '#e0e5e3';
+      roundedRect(ctx, pack.x - 9, pack.y - 9, 18, 18, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = pack.available ? '#228568' : '#8fa39e';
+      ctx.fillRect(pack.x - 5, pack.y - 1.5, 10, 3);
+      ctx.fillRect(pack.x - 1.5, pack.y - 5, 3, 10);
+      if (!pack.available && pack.nextSpawnTick !== null) {
+        ctx.font = '500 10px system-ui, sans-serif';
+        ctx.fillText(`${Math.max(0, Math.ceil((pack.nextSpawnTick - state.tick) / TICK_RATE))}s`, pack.x, pack.y + pack.radius + 13);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawBounceEffects(state: PublicState): void {
+    const ctx = this.context;
+    ctx.save();
+    ctx.strokeStyle = '#b98037';
+    ctx.lineWidth = 1.5;
+    for (const effect of state.bounceEffects ?? []) {
+      const age = state.tick - effect.tick;
+      if (age < 0 || age > BOUNCE_EFFECT_TICKS) continue;
+      ctx.globalAlpha = 0.75 * (1 - age / (BOUNCE_EFFECT_TICKS + 1));
+      const size = 3 + age * 0.4;
+      ctx.beginPath();
+      if (effect.flipX) {
+        ctx.moveTo(effect.x, effect.y - size); ctx.lineTo(effect.x, effect.y + size);
+      }
+      if (effect.flipY) {
+        ctx.moveTo(effect.x - size, effect.y); ctx.lineTo(effect.x + size, effect.y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawBullet(bullet: PublicState['bullets'][number]): void {
     const ctx = this.context;
     ctx.save();
+    const speed = Math.hypot(bullet.vx, bullet.vy);
+    if (speed > 0) {
+      ctx.strokeStyle = '#626770';
+      ctx.lineWidth = 1.3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bullet.x, bullet.y);
+      ctx.lineTo(bullet.x + bullet.vx / speed * 6, bullet.y + bullet.vy / speed * 6);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#292a2c';
     ctx.beginPath();
     ctx.arc(bullet.x, bullet.y, BULLET_RADIUS, 0, TAU);

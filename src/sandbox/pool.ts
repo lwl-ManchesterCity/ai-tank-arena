@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_ACTION, DECISION_TIMEOUT_MS } from '../shared/constants';
 import type { BotDefinition, Observation, TankAction } from '../shared/types';
@@ -138,7 +139,11 @@ export class SandboxPool {
   applyResult(engine: MatchEngine, result: DecisionResult): void {
     engine.setAction(result.id, result.raw);
     if (result.error) engine.recordError(result.id, result.timedOut ? 'timeouts' : 'errors', result.error);
-    engine.recordExecution(result.id, result.executionMs);
+    if (!result.error) engine.recordExecution(result.id, result.executionMs);
+  }
+
+  algorithmHashes(): Record<string, string> {
+    return Object.fromEntries([...this.slots.entries()].map(([id, slot]) => [id, createHash('sha256').update(slot.source).digest('hex')]));
   }
 
   stop(): void {

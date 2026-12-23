@@ -1,813 +1,625 @@
-var botState = {
-  tick: -1,
-  enemies: {},
-  selfX: null,
-  selfY: null,
-  stuck: 0
-};
-
-function decide(observation) {
-  try {
-    var o = observation || {};
-    var self = o.self || {};
-    var map = o.map || {};
-
-    function number(value, fallback) {
-      return typeof value === "number" && isFinite(value) ? value : fallback;
-    }
-
-    function clamp(value, min, max) {
-      return Math.max(min, Math.min(max, value));
-    }
-
-    function angleDiff(a, b) {
-      return Math.atan2(Math.sin(a - b), Math.cos(a - b));
-    }
-
-    function distance(x1, y1, x2, y2) {
-      var dx = x1 - x2;
-      var dy = y1 - y2;
-      return Math.sqrt(dx * dx + dy * dy);
-    }
-
-    var width = clamp(number(map.width, 960), 80, 10000);
-    var height = clamp(number(map.height, 640), 80, 10000);
-    var x = clamp(number(self.x, width / 2), 0, width);
-    var y = clamp(number(self.y, height / 2), 0, height);
-    var angle = number(self.angle, 0);
-    angle = Math.atan2(Math.sin(angle), Math.cos(angle));
-    var tick = number(o.tick, 0);
-    var hp = number(self.hp, 3);
-
-    if (tick < botState.tick || (tick === 0 && botState.tick >= 0) || tick - botState.tick > 90) {
-      botState = {
-        tick: -1,
-        enemies: {},
-        selfX: null,
-        selfY: null,
-        stuck: 0
-      };
-    }
-
-    var obstacles = [];
-    var inputObstacles = Array.isArray(map.obstacles) ? map.obstacles : [];
-    var i;
-
-    for (i = 0; i < Math.min(inputObstacles.length, 64); i++) {
-      var item = inputObstacles[i];
-      if (!item) continue;
-
-      var bx = number(item.x, 0);
-      var by = number(item.y, 0);
-      var bw = number(item.width, 0);
-      var bh = number(item.height, 0);
-
-      if (bw > 0 && bh > 0) {
-        obstacles.push({ x: bx, y: by, w: bw, h: bh });
-      }
-    }
-
-    function rayBox(px, py, vx, vy, box, padding) {
-      var left = box.x - padding;
-      var right = box.x + box.w + padding;
-      var top = box.y - padding;
-      var bottom = box.y + box.h + padding;
-      var tx1 = -Infinity;
-      var tx2 = Infinity;
-      var ty1 = -Infinity;
-      var ty2 = Infinity;
-      var temp;
-
-      if (Math.abs(vx) < 1e-9) {
-        if (px < left || px > right) return null;
-      } else {
-        tx1 = (left - px) / vx;
-        tx2 = (right - px) / vx;
-        if (tx1 > tx2) {
-          temp = tx1;
-          tx1 = tx2;
-          tx2 = temp;
-        }
-      }
-
-      if (Math.abs(vy) < 1e-9) {
-        if (py < top || py > bottom) return null;
-      } else {
-        ty1 = (top - py) / vy;
-        ty2 = (bottom - py) / vy;
-        if (ty1 > ty2) {
-          temp = ty1;
-          ty1 = ty2;
-          ty2 = temp;
-        }
-      }
-
-      var enter = Math.max(tx1, ty1);
-      var exit = Math.min(tx2, ty2);
-
-      if (exit < Math.max(enter, 0) || enter < 1e-7) return null;
-
-      return {
-        t: enter,
-        flipX: tx1 >= ty1 - 1e-7,
-        flipY: ty1 >= tx1 - 1e-7
-      };
-    }
-
-    function trace(px, py, vx, vy, duration) {
-      var segments = [];
-      var elapsed = 0;
-
-      // Bounded lookahead is a computational budget, not a bullet lifetime
-      // or a limit on how many times a real bullet may bounce.
-      for (var bounce = 0; bounce < 12 && elapsed < duration; bounce++) {
-        var remaining = duration - elapsed;
-        var best = remaining;
-        var flipX = false;
-        var flipY = false;
-        var hit = false;
-
-        var tx = vx > 1e-9
-          ? (width - 3 - px) / vx
-          : vx < -1e-9 ? (3 - px) / vx : Infinity;
-
-        var ty = vy > 1e-9
-          ? (height - 3 - py) / vy
-          : vy < -1e-9 ? (3 - py) / vy : Infinity;
-
-        if (tx >= 0 && tx < best) {
-          best = tx;
-          flipX = true;
-          hit = true;
-        }
-
-        if (ty >= 0 && ty < best - 1e-7) {
-          best = ty;
-          flipX = false;
-          flipY = true;
-          hit = true;
-        } else if (hit && Math.abs(ty - best) < 1e-7) {
-          flipY = true;
-        }
-
-        for (var k = 0; k < obstacles.length; k++) {
-          var collision = rayBox(px, py, vx, vy, obstacles[k], 3);
-          if (!collision) continue;
-
-          if (collision.t < best - 1e-7) {
-            best = collision.t;
-            flipX = collision.flipX;
-            flipY = collision.flipY;
-            hit = true;
-          } else if (hit && Math.abs(collision.t - best) < 1e-7) {
-            flipX = flipX || collision.flipX;
-            flipY = flipY || collision.flipY;
-          }
-        }
-
-        segments.push({
-          x: px,
-          y: py,
-          vx: vx,
-          vy: vy,
-          start: elapsed,
-          end: elapsed + best,
-          bounce: bounce
-        });
-
-        px += vx * best;
-        py += vy * best;
-        elapsed += best;
-
-        if (!hit) break;
-
-        if (flipX) vx = -vx;
-        if (flipY) vy = -vy;
-
-        var advance = Math.min(0.00001, duration - elapsed);
-        px += vx * advance;
-        py += vy * advance;
-        elapsed += advance;
-      }
-
-      segments.truncated = elapsed < duration && segments.length === 12;
-      return segments;
-    }
-
-    function clearLine(x1, y1, x2, y2, padding) {
-      var vx = x2 - x1;
-      var vy = y2 - y1;
-
-      for (var k = 0; k < obstacles.length; k++) {
-        var box = obstacles[k];
-        if (x1 >= box.x - padding && x1 <= box.x + box.w + padding &&
-            y1 >= box.y - padding && y1 <= box.y + box.h + padding) return false;
-        var hit = rayBox(x1, y1, vx, vy, box, padding);
-        if (hit && hit.t < 1) return false;
-      }
-
-      return true;
-    }
-
-    function clearance(px, py) {
-      var result = Math.min(px, py, width - px, height - py);
-
-      for (var k = 0; k < obstacles.length; k++) {
-        var box = obstacles[k];
-        var dx = Math.max(box.x - px, 0, px - box.x - box.w);
-        var dy = Math.max(box.y - py, 0, py - box.y - box.h);
-        var d = Math.sqrt(dx * dx + dy * dy);
-
-        if (dx === 0 && dy === 0) {
-          d = -Math.min(
-            px - box.x,
-            box.x + box.w - px,
-            py - box.y,
-            box.y + box.h - py
-          );
-        }
-
-        result = Math.min(result, d);
-      }
-
-      return result;
-    }
-
-    function closestOnSegment(segment, px, py, vx, vy) {
-      var rx = segment.x - (px + vx * segment.start);
-      var ry = segment.y - (py + vy * segment.start);
-      var rvx = segment.vx - vx;
-      var rvy = segment.vy - vy;
-      var speedSquared = rvx * rvx + rvy * rvy;
-      var localTime = speedSquared > 1e-9
-        ? clamp(
-            -(rx * rvx + ry * rvy) / speedSquared,
-            0,
-            segment.end - segment.start
-          )
-        : 0;
-
-      var dx = rx + rvx * localTime;
-      var dy = ry + rvy * localTime;
-
-      return {
-        distance: Math.sqrt(dx * dx + dy * dy),
-        time: segment.start + localTime
-      };
-    }
-
-    function bulletDanger(paths, px, py, vx, vy) {
-      var total = 0;
-
-      for (var p = 0; p < paths.length; p++) {
-        var path = paths[p];
-        var worst = 0;
-
-        for (var k = 0; k < path.length; k++) {
-          var closest = closestOnSegment(path[k], px, py, vx, vy);
-          var risk = Math.max(0, 70 - closest.distance) / 70;
-          risk *= risk;
-          risk *= 1.5 - Math.min(1, closest.time / 1.4) * 0.5;
-          worst = Math.max(worst, risk);
-        }
-
-        total += worst;
-      }
-
-      return total;
-    }
-
-    var enemies = [];
-    var newEnemyMemory = {};
-    var inputEnemies = Array.isArray(o.enemies) ? o.enemies : [];
-
-    for (i = 0; i < Math.min(inputEnemies.length, 32); i++) {
-      var enemy = inputEnemies[i];
-      if (!enemy ||
-          typeof enemy.x !== "number" ||
-          typeof enemy.y !== "number" ||
-          !isFinite(enemy.x) ||
-          !isFinite(enemy.y) ||
-          number(enemy.hp, 1) <= 0) {
-        continue;
-      }
-
-      var id = typeof enemy.id === "string" ? enemy.id : "enemy_" + i;
-      var key = "$" + id;
-      var previous = botState.enemies[key];
-      var evx = 0;
-      var evy = 0;
-
-      if (previous && tick > previous.tick && tick - previous.tick <= 30) {
-        var elapsed = (tick - previous.tick) / 30;
-        evx = (enemy.x - previous.x) / elapsed;
-        evy = (enemy.y - previous.y) / elapsed;
-
-        var enemySpeed = Math.sqrt(evx * evx + evy * evy);
-        if (enemySpeed > 90) {
-          evx *= 90 / enemySpeed;
-          evy *= 90 / enemySpeed;
-        }
-      } else if (previous && tick === previous.tick) {
-        evx = number(previous.vx, 0);
-        evy = number(previous.vy, 0);
-      }
-
-      newEnemyMemory[key] = {
-        x: enemy.x,
-        y: enemy.y,
-        vx: evx,
-        vy: evy,
-        tick: tick
-      };
-
-      enemies.push({
-        x: enemy.x,
-        y: enemy.y,
-        vx: evx,
-        vy: evy,
-        angle: number(enemy.angle, 0),
-        hp: number(enemy.hp, 3)
-      });
-    }
-
-    botState.enemies = newEnemyMemory;
-
-    var paths = [];
-    var inputBullets = Array.isArray(o.bullets) ? o.bullets : [];
-
-    // Simulate the nearest observable bullets first, with a fixed work budget.
-    var nearbyBullets = [];
-    for (i = 0; i < Math.min(inputBullets.length, 256); i++) {
-      var candidateBullet = inputBullets[i];
-      if (!candidateBullet || typeof candidateBullet.x !== "number" ||
-          typeof candidateBullet.y !== "number" || !isFinite(candidateBullet.x) ||
-          !isFinite(candidateBullet.y)) continue;
-      var dxBullet = candidateBullet.x - x;
-      var dyBullet = candidateBullet.y - y;
-      var bvx = number(candidateBullet.vx, 0);
-      var bvy = number(candidateBullet.vy, 0);
-      var bsq = bvx * bvx + bvy * bvy;
-      var arrival = bsq > 1 ? clamp(-(dxBullet * bvx + dyBullet * bvy) / bsq, 0, 1.4) : 0;
-      var nearX = dxBullet + bvx * arrival;
-      var nearY = dyBullet + bvy * arrival;
-      // Retain nearby ricochets as well as distant bullets heading towards us.
-      var bd = Math.min(dxBullet * dxBullet + dyBullet * dyBullet,
-        nearX * nearX + nearY * nearY + arrival * 12000);
-      var insertAt = nearbyBullets.length;
-      while (insertAt > 0 && nearbyBullets[insertAt - 1].distance > bd) insertAt--;
-      if (insertAt < 8) {
-        nearbyBullets.splice(insertAt, 0, { bullet: candidateBullet, distance: bd });
-        if (nearbyBullets.length > 8) nearbyBullets.pop();
-      }
-    }
-    for (i = 0; i < nearbyBullets.length; i++) {
-      var bullet = nearbyBullets[i].bullet;
-
-      if (!bullet ||
-          typeof bullet.x !== "number" ||
-          typeof bullet.y !== "number" ||
-          typeof bullet.vx !== "number" ||
-          typeof bullet.vy !== "number" ||
-          !isFinite(bullet.x) ||
-          !isFinite(bullet.y) ||
-          !isFinite(bullet.vx) ||
-          !isFinite(bullet.vy)) {
-        continue;
-      }
-
-      var bulletSpeed = Math.sqrt(
-        bullet.vx * bullet.vx + bullet.vy * bullet.vy
-      );
-
-      if (bulletSpeed < 1 || bulletSpeed > 5000) continue;
-
-      paths.push(trace(
-        bullet.x,
-        bullet.y,
-        bullet.vx * 300 / bulletSpeed,
-        bullet.vy * 300 / bulletSpeed,
-        1.4
-      ));
-    }
-
-    var estimatedBulletSpeed = 300;
-    var target = null;
-    var targetScore = -Infinity;
-
-    for (i = 0; i < enemies.length; i++) {
-      var candidate = enemies[i];
-      var d = distance(x, y, candidate.x, candidate.y);
-      var facing = Math.cos(angleDiff(
-        Math.atan2(y - candidate.y, x - candidate.x),
-        candidate.angle
-      ));
-      var visible = clearLine(x, y, candidate.x, candidate.y, 0);
-
-      var score = 250 / (d + 100) +
-        (4 - candidate.hp) * 0.18 +
-        Math.max(0, facing) * 0.22 +
-        (visible ? 0.45 : 0);
-
-      if (score > targetScore) {
-        targetScore = score;
-        target = candidate;
-      }
-    }
-
-    if (botState.selfX !== null &&
-        tick > botState.tick &&
-        tick - botState.tick <= 5) {
-      var moved = distance(x, y, botState.selfX, botState.selfY);
-
-      if (botState.lastMove !== "stop" && moved < 0.5) {
-        botState.stuck = Math.min(90, botState.stuck + 1);
-      } else if (moved >= 0.5) {
-        botState.stuck = Math.max(0, botState.stuck - 2);
-      }
-    }
-
-    botState.selfX = x;
-    botState.selfY = y;
-    botState.tick = tick;
-
-    var aimAngle = angle;
-    var shootable = false;
-    var directShot = false;
-
-    if (target) {
-      var relX = target.x - x;
-      var relY = target.y - y;
-      var qa = target.vx * target.vx +
-        target.vy * target.vy -
-        estimatedBulletSpeed * estimatedBulletSpeed;
-      var qb = 2 * (relX * target.vx + relY * target.vy);
-      var qc = relX * relX + relY * relY;
-      var flightTime = Math.sqrt(qc) / estimatedBulletSpeed;
-      var discriminant = qb * qb - 4 * qa * qc;
-
-      if (discriminant >= 0 && Math.abs(qa) > 1e-6) {
-        var root1 = (-qb - Math.sqrt(discriminant)) / (2 * qa);
-        var root2 = (-qb + Math.sqrt(discriminant)) / (2 * qa);
-        var intercept = root1 > 0
-          ? root1
-          : root2 > 0 ? root2 : flightTime;
-
-        if (intercept > 0 && intercept < 3) {
-          flightTime = intercept;
-        }
-      }
-
-      var predictedX = clamp(target.x + target.vx * flightTime, 0, width);
-      var predictedY = clamp(target.y + target.vy * flightTime, 0, height);
-      var predictedDistance = distance(x, y, predictedX, predictedY);
-      aimAngle = Math.atan2(predictedY - y, predictedX - x);
-
-      if (clearLine(x, y, predictedX, predictedY, 3)) {
-        shootable = true;
-        directShot = true;
-      } else {
-        var surfaces = [
-          { axis: "x", value: 3 },
-          { axis: "x", value: width - 3 },
-          { axis: "y", value: 3 },
-          { axis: "y", value: height - 3 }
-        ];
-
-        // Limit expensive trajectory searches per frame. Rotate through
-        // obstacles deterministically so that all can still be considered.
-        var bounceObstacleCount = Math.min(obstacles.length, 1);
-        var bounceStart = obstacles.length
-          ? Math.floor(Math.max(0, tick) / 6) % obstacles.length
-          : 0;
-        for (i = 0; i < bounceObstacleCount; i++) {
-          var surfaceBox = obstacles[(bounceStart + i) % obstacles.length];
-          surfaces.push(
-            { axis: "x", value: surfaceBox.x - 3 },
-            { axis: "x", value: surfaceBox.x + surfaceBox.w + 3 },
-            { axis: "y", value: surfaceBox.y - 3 },
-            { axis: "y", value: surfaceBox.y + surfaceBox.h + 3 }
-          );
-        }
-
-        var bestBounceScore = Infinity;
-
-        for (i = 0; i < surfaces.length; i++) {
-          var surface = surfaces[i];
-          var mirrorX = surface.axis === "x"
-            ? 2 * surface.value - predictedX
-            : predictedX;
-          var mirrorY = surface.axis === "y"
-            ? 2 * surface.value - predictedY
-            : predictedY;
-          var candidateAngle = Math.atan2(mirrorY - y, mirrorX - x);
-
-          var shotPath = trace(
-            x,
-            y,
-            Math.cos(candidateAngle) * estimatedBulletSpeed,
-            Math.sin(candidateAngle) * estimatedBulletSpeed,
-            3
-          );
-
-          var hitTime = Infinity;
-          var selfHitTime = Infinity;
-
-          for (var j = 0; j < shotPath.length; j++) {
-            var shotSegment = shotPath[j];
-            var enemyClosest = closestOnSegment(
-              shotSegment,
-              target.x,
-              target.y,
-              target.vx,
-              target.vy
-            );
-
-            if (enemyClosest.distance <= 20) {
-              hitTime = Math.min(hitTime, enemyClosest.time);
-            }
-
-            if (shotSegment.bounce > 0) {
-              var selfClosest = closestOnSegment(shotSegment, x, y, 0, 0);
-              if (selfClosest.distance < 35) {
-                selfHitTime = Math.min(selfHitTime, selfClosest.time);
-              }
-            }
-          }
-
-          if (!shotPath.truncated && hitTime < Infinity &&
-              hitTime < selfHitTime &&
-              shotPath.length > 1) {
-            var bounceScore = hitTime +
-              Math.abs(angleDiff(candidateAngle, angle)) * 0.2;
-
-            if (bounceScore < bestBounceScore) {
-              bestBounceScore = bounceScore;
-              aimAngle = candidateAngle;
-              shootable = true;
-            }
-          }
-        }
-      }
-    }
-
-    // Pick a reachable wall corner as a local waypoint when the target is
-    // occluded. Recompute from the observed map; no fixed spawn assumptions.
-    var waypoint = null;
-    if (target && !clearLine(x, y, target.x, target.y, 17)) {
-      var waypointScore = Infinity;
-      var waypointCount = Math.min(obstacles.length, 12);
-      var waypointStart = obstacles.length ? Math.floor(Math.max(0, tick) / 12) % obstacles.length : 0;
-      for (i = 0; i < waypointCount; i++) {
-        var wall = obstacles[(waypointStart + i) % obstacles.length];
-        var corners = [
-          [wall.x - 25, wall.y - 25], [wall.x + wall.w + 25, wall.y - 25],
-          [wall.x - 25, wall.y + wall.h + 25], [wall.x + wall.w + 25, wall.y + wall.h + 25]
-        ];
-        for (var ci = 0; ci < corners.length; ci++) {
-          var wx = corners[ci][0], wy = corners[ci][1];
-          if (clearance(wx, wy) < 20 || !clearLine(x, y, wx, wy, 17)) continue;
-          var ws = distance(x, y, wx, wy) + distance(wx, wy, target.x, target.y);
-          if (!clearLine(wx, wy, target.x, target.y, 17)) ws += 120;
-          if (ws < waypointScore) { waypointScore = ws; waypoint = { x: wx, y: wy }; }
-        }
-      }
-    }
-
-    var bestHeading = angle;
-    var bestMovementScore = -Infinity;
-    var currentClearance = clearance(x, y);
-    var immediateDanger = bulletDanger(paths, x, y, 0, 0);
-
-    for (i = 0; i < 12; i++) {
-      var heading = i * Math.PI / 6;
-      var vx = Math.cos(heading) * 90;
-      var vy = Math.sin(heading) * 90;
-      var futureX = x + vx * 0.65;
-      var futureY = y + vy * 0.65;
-      var futureClearance = clearance(futureX, futureY);
-      var middleClearance = clearance(x + vx * 0.32, y + vy * 0.32);
-      var movementScore = -bulletDanger(paths, x, y, vx, vy) * 12;
-
-      if (!clearLine(x, y, futureX, futureY, 17)) movementScore -= 12;
-      if (futureClearance < 22 || middleClearance < 20) {
-        movementScore -= 8 +
-          Math.max(0, 22 - Math.min(futureClearance, middleClearance)) * 0.2;
-      }
-
-      movementScore += clamp(
-        futureClearance - currentClearance,
-        -50,
-        50
-      ) * 0.018;
-
-      movementScore += Math.min(futureClearance, 100) * 0.008;
-
-      if (waypoint) {
-        movementScore += (distance(x, y, waypoint.x, waypoint.y) -
-          distance(futureX, futureY, waypoint.x, waypoint.y)) * 0.025;
-      }
-      if (target) {
-        var targetDistance = distance(
-          futureX,
-          futureY,
-          target.x,
-          target.y
-        );
-        var desiredDistance = hp <= 1 || enemies.length >= 2 ? 300 : 220;
-
-        movementScore -= Math.abs(targetDistance - desiredDistance) * 0.002;
-
-        if (hp <= 1 &&
-            !clearLine(futureX, futureY, target.x, target.y, 0)) {
-          movementScore += 0.55;
-        }
-
-        movementScore += Math.abs(Math.sin(angleDiff(
-          heading,
-          Math.atan2(target.y - y, target.x - x)
-        ))) * 0.3;
-      } else {
-        movementScore += (
-          Math.cos(heading) * (width / 2 - x) +
-          Math.sin(heading) * (height / 2 - y)
-        ) * 0.001;
-      }
-
-      movementScore -= Math.min(
-        Math.abs(angleDiff(heading, angle)),
-        Math.abs(angleDiff(heading, angle + Math.PI))
-      ) * 0.1;
-
-      if (botState.stuck > 15) {
-        movementScore += Math.sin(heading + Math.floor(tick / 45)) * 0.4;
-      }
-
-      if (movementScore > bestMovementScore) {
-        bestMovementScore = movementScore;
-        bestHeading = heading;
-      }
-    }
-
-    var forwardDiff = angleDiff(bestHeading, angle);
-    var backwardDiff = angleDiff(bestHeading, angle + Math.PI);
-    var move = Math.abs(forwardDiff) <= Math.abs(backwardDiff)
-      ? "forward"
-      : "backward";
-
-    var moveDiff = move === "forward" ? forwardDiff : backwardDiff;
-    var aimDiff = angleDiff(aimAngle, angle);
-    var desiredTurn = target && shootable && !waypoint &&
-      immediateDanger < 0.3 &&
-      currentClearance > 35 &&
-      botState.stuck < 15
-      ? aimDiff
-      : moveDiff;
-
-    var direction = move === "forward" ? 1 : -1;
-    var nextClearance = clearance(
-      x + Math.cos(angle) * direction * 25,
-      y + Math.sin(angle) * direction * 25
-    );
-
-    if (Math.abs(moveDiff) > 0.85 || nextClearance < 18) {
-      move = "stop";
-      if (immediateDanger > 0.1 ||
-          currentClearance < 35 ||
-          botState.stuck > 15) {
-        desiredTurn = moveDiff;
-      }
-    }
-
-    // Turn towards the selected heading by at most one tick's turn limit.
-    // Use the same partial turn below when predicting movement and firing.
-    var turnStep = Math.PI * 1.6 / 30;
-    var turn = "none";
-    var turnAmount = 0;
-    if (Math.abs(desiredTurn) > 0.001) {
-      turn = desiredTurn > 0 ? "right" : "left";
-      turnAmount = clamp(Math.abs(desiredTurn) / turnStep, 0, 1);
-    }
-    // Score executable actions, rather than assuming an instantaneous strafe.
-    var options = [0, turnStep, -turnStep, clamp(aimDiff, -turnStep, turnStep),
-      clamp(moveDiff, -turnStep, turnStep)];
-    var chosenScore = -Infinity;
-    var chosenDelta = 0;
-    var chosenMove = 0;
-    for (var ti = 0; ti < options.length; ti++) {
-      var delta = options[ti];
-      var candidateHeading = angle + delta;
-      for (var mi = -1; mi <= 1; mi++) {
-        var cvx = Math.cos(candidateHeading) * 90 * mi;
-        var cvy = Math.sin(candidateHeading) * 90 * mi;
-        var cx = x + cvx * 0.45, cy = y + cvy * 0.45;
-        var cclear = clearance(cx, cy);
-        if (mi !== 0 && (cclear < 18 || !clearLine(x, y, cx, cy, 17))) continue;
-        var value = -bulletDanger(paths, x, y, cvx, cvy) * 16;
-        value += mi === 0 ? -0.25 : 0.12;
-        value += Math.min(cclear, 100) * 0.004;
-        if (target) {
-          var futureDistance = distance(cx, cy, target.x, target.y);
-          var desiredRange = hp <= 1 ? 240 : 200;
-          value -= Math.abs(futureDistance - desiredRange) * 0.003;
-          if (shootable && !waypoint) value -= Math.abs(angleDiff(aimAngle, candidateHeading)) * 1.3;
-          if (futureDistance < 100) value -= (100 - futureDistance) * 0.02;
-        }
-        if (waypoint) value -= distance(cx, cy, waypoint.x, waypoint.y) * 0.015;
-        if (value > chosenScore) { chosenScore = value; chosenDelta = delta; chosenMove = mi; }
-      }
-    }
-    move = chosenMove > 0 ? "forward" : chosenMove < 0 ? "backward" : "stop";
-    turn = chosenDelta > 0.001 ? "right" : chosenDelta < -0.001 ? "left" : "none";
-    turnAmount = turn === "none" ? 0 : clamp(Math.abs(chosenDelta) / turnStep, 0, 1);
-    var firingAngle = angle + (turn === "right" ? turnStep * turnAmount :
-      turn === "left" ? -turnStep * turnAmount : 0);
-    var stepDirection = move === "forward" ? 1 : move === "backward" ? -1 : 0;
-    var moveX = Math.cos(firingAngle) * stepDirection * 3;
-    var moveY = Math.sin(firingAngle) * stepDirection * 3;
-    var shotX = x;
-    var shotY = y;
-    var canMove = clearance(x + moveX, y + moveY) >= 17;
-    for (i = 0; i < enemies.length && canMove; i++) {
-      if (distance(x + moveX, y + moveY, enemies[i].x, enemies[i].y) < 34) {
-        canMove = false;
-      }
-    }
-    if (canMove) {
-      shotX += moveX;
-      shotY += moveY;
-    }
-    var muzzleX = shotX + Math.cos(firingAngle) * 20.01;
-    var muzzleY = shotY + Math.sin(firingAngle) * 20.01;
-    var fire = false;
-
-    var muzzleClear = muzzleX >= 3 && muzzleY >= 3 &&
-      muzzleX <= width - 3 && muzzleY <= height - 3 &&
-      clearLine(shotX, shotY, muzzleX, muzzleY, 3);
-    if (target && shootable && muzzleClear && number(self.cooldown, 0) <= 1 / 30) {
-      var shotAim = directShot
-        ? Math.atan2(predictedY - muzzleY, predictedX - muzzleX)
-        : aimAngle;
-      var targetDistanceForTolerance = distance(muzzleX, muzzleY, target.x, target.y);
-      var tolerance = directShot
-        ? clamp(26 / Math.max(1, targetDistanceForTolerance), 0.07, 0.15)
-        : clamp(16 / Math.max(1, targetDistanceForTolerance), 0.025, 0.12);
-
-      if (Math.abs(angleDiff(shotAim, firingAngle)) <= tolerance &&
-          (!directShot || clearLine(muzzleX, muzzleY, predictedX, predictedY, 3))) {
-        var firedPath = trace(
-          muzzleX, muzzleY,
-          Math.cos(firingAngle) * estimatedBulletSpeed,
-          Math.sin(firingAngle) * estimatedBulletSpeed, 3
-        );
-        var hitEnemyAt = Infinity;
-        var hitSelfAt = Infinity;
-        var selfVx = canMove ? moveX * 30 : 0;
-        var selfVy = canMove ? moveY * 30 : 0;
-
-        for (i = 0; i < firedPath.length; i++) {
-          var firedSegment = firedPath[i];
-          for (var e = 0; e < enemies.length; e++) {
-            var enemyHit = closestOnSegment(
-              firedSegment, enemies[e].x, enemies[e].y,
-              enemies[e].vx, enemies[e].vy
-            );
-            if (enemyHit.distance <= 20) {
-              hitEnemyAt = Math.min(hitEnemyAt, enemyHit.time);
-            }
-          }
-          if (firedSegment.bounce > 0) {
-            var stationarySelf = closestOnSegment(firedSegment, shotX, shotY, 0, 0);
-            var movingSelf = closestOnSegment(firedSegment, shotX, shotY, selfVx, selfVy);
-            if (stationarySelf.distance < 35) {
-              hitSelfAt = Math.min(hitSelfAt, stationarySelf.time);
-            }
-            if (movingSelf.distance < 35) {
-              hitSelfAt = Math.min(hitSelfAt, movingSelf.time);
-            }
-          }
-        }
-        // Direct shots can be worthwhile even when the velocity estimate is
-        // uncertain. Bank shots still require a predicted hit before self-risk.
-        fire = !firedPath.truncated && (directShot
-          ? hitSelfAt === Infinity || hitEnemyAt < hitSelfAt
-          : hitEnemyAt < Infinity && hitEnemyAt < hitSelfAt);
-      }
-    }
-
-    botState.lastMove = move;
-
-    return {
-      move: move,
-      turn: turn,
-      turnAmount: turnAmount,
-      fire: fire
-    };
-  } catch (error) {
-    return {
-      move: "stop",
-      turn: "none",
-      fire: false
-    };
+"use strict";
+
+// 以 tick 为时间单位。热点循环复用局部数学函数和已展开的碰撞矩形。
+const { abs, atan2, min, max, sign, sqrt, floor, ceil, cos, sin, hypot, PI } = Math;
+const TURN = PI * 1.6 / 30;
+const BODY = 17;
+const SHELL = 3;
+const IMPACT = BODY + SHELL;
+const MUZZLE = IMPACT + 0.01;
+const DRIVE = 3;
+const SPEED = 10; // Distance per tick.
+const LOOK = 23;
+const CELL = 20;
+const STOP = { move: "stop", turn: "none", fire: false };
+const wrap = (a) => atan2(sin(a), cos(a));
+const clamp = (v, lo, hi) => max(lo, min(v, hi));
+const direction = (from, to) => atan2(to.y - from.y, to.x - from.x);
+
+let memory;
+let terrain;
+
+function syncTerrain(map) {
+  const walls = map.obstacles;
+  if (terrain && terrain.width === map.width && terrain.height === map.height &&
+      terrain.walls.length === walls.length &&
+      terrain.walls.every((w, i) => w.x === walls[i].x && w.y === walls[i].y &&
+        w.r === walls[i].x + walls[i].width && w.b === walls[i].y + walls[i].height)) return;
+
+  const solid = walls.map(w => ({
+    x: w.x, y: w.y, r: w.x + w.width, b: w.y + w.height
+  }));
+  terrain = {
+    width: map.width, height: map.height, walls: solid,
+    reflectors: solid.map(w => ({
+      x: w.x - SHELL, y: w.y - SHELL, r: w.r + SHELL, b: w.b + SHELL
+    })),
+    grid: null
+  };
+  memory = null;
+}
+
+function clearance(x, y) {
+  let best = min(x, y, terrain.width - x, terrain.height - y);
+  for (const w of terrain.walls) {
+    const dx = max(w.x - x, x - w.r, 0);
+    const dy = max(w.y - y, y - w.b, 0);
+    if (dx < best && dy < best) best = min(best, sqrt(dx * dx + dy * dy));
   }
+  return best;
+}
+
+function open(x, y, radius, walls = terrain.walls) {
+  if (x < radius || y < radius || x > terrain.width - radius || y > terrain.height - radius) return false;
+  const squared = radius * radius;
+  for (const w of walls) {
+    const dx = x < w.x ? w.x - x : x > w.r ? x - w.r : 0;
+    if (dx >= radius) continue;
+    const dy = y < w.y ? w.y - y : y > w.b ? y - w.b : 0;
+    if (dx * dx + dy * dy < squared) return false;
+  }
+  return true;
+}
+
+// 返回射线首次碰撞的参数和反射轴。参数的单位由传入的方向向量决定。
+function wallHit(x, y, vx, vy, span, bounds) {
+  let end = span, mask = 0;
+  const tx = vx ? ((vx > 0 ? terrain.width - SHELL : SHELL) - x) / vx : Infinity;
+  const ty = vy ? ((vy > 0 ? terrain.height - SHELL : SHELL) - y) / vy : Infinity;
+  if (bounds && tx >= -1e-9 && tx <= end) { end = max(0, tx); mask = 1; }
+  if (bounds && ty >= -1e-9 && ty <= end + 1e-9) {
+    mask = abs(end - ty) <= 1e-9 ? mask | 2 : 2;
+    end = max(0, min(end, ty));
+  }
+  const ix = vx ? 1 / vx : 0, iy = vy ? 1 / vy : 0;
+  for (const w of terrain.reflectors) {
+    if ((!vx && (x < w.x || x > w.r)) || (!vy && (y < w.y || y > w.b))) continue;
+    const left = vx ? ((vx > 0 ? w.x : w.r) - x) * ix : -Infinity;
+    const top = vy ? ((vy > 0 ? w.y : w.b) - y) * iy : -Infinity;
+    const enter = max(left, top);
+    if (enter < -1e-9 || enter > end) continue;
+    const right = vx ? ((vx > 0 ? w.r : w.x) - x) * ix : Infinity;
+    const bottom = vy ? ((vy > 0 ? w.b : w.y) - y) * iy : Infinity;
+    if (enter > min(right, bottom) || min(right, bottom) < 0) continue;
+    end = max(0, enter);
+    mask = (left >= top - 1e-9 ? 1 : 0) | (top >= left - 1e-9 ? 2 : 0);
+  }
+  return { end, mask };
+}
+
+function visible(x, y, u, v) {
+  for (const w of terrain.reflectors) {
+    if (x >= w.x && x <= w.r && y >= w.y && y <= w.b) return false;
+  }
+  return wallHit(x, y, u - x, v - y, 1, false).mask === 0;
+}
+
+// 每次反弹都保留剩余时间，限制单条轨迹的分段数量。
+function trace(x, y, vx, vy, horizon) {
+  const legs = [];
+  let start = 0;
+  for (let i = 0; i < 14 && start < horizon; i++) {
+    const hit = wallHit(x, y, vx, vy, horizon - start, true);
+    const end = start + hit.end;
+    legs.push({ x, y, vx, vy, start, end, reflected: i > 0 });
+    if (!hit.mask) return legs;
+    x += vx * hit.end;
+    y += vy * hit.end;
+    if (hit.mask & 1) vx = -vx;
+    if (hit.mask & 2) vy = -vy;
+    x += sign(vx) * 1e-7;
+    y += sign(vy) * 1e-7;
+    start = end;
+  }
+  return legs;
+}
+
+function miss2(x, y, vx, vy, t) {
+  const speed2 = vx * vx + vy * vy;
+  const at = speed2 > 1e-12 ? clamp(-(x * vx + y * vy) / speed2, 0, t) : 0;
+  const dx = x + vx * at, dy = y + vy * at;
+  return dx * dx + dy * dy;
+}
+
+// 由目标所在格反向搜索，再在距离场中挑选车身能直接到达的前方路点。
+function routeHeading(me, target, tick) {
+  if (!terrain.grid) {
+    const cols = ceil(terrain.width / CELL), rows = ceil(terrain.height / CELL);
+    const pass = new Uint8Array(cols * rows), links = new Uint8Array(pass.length);
+    const cx = i => (i % cols + 0.5) * CELL;
+    const cy = i => (floor(i / cols) + 0.5) * CELL;
+    for (let i = 0; i < pass.length; i++) pass[i] = open(cx(i), cy(i), BODY + 2) ? 1 : 0;
+    for (let i = 0; i < pass.length; i++) {
+      if (!pass[i]) continue;
+      if (i % cols !== 0 && pass[i - 1] && open(cx(i) - CELL / 2, cy(i), BODY + 2)) {
+        links[i] |= 1;
+        links[i - 1] |= 2;
+      }
+      if (i >= cols && pass[i - cols] && open(cx(i), cy(i) - CELL / 2, BODY + 2)) {
+        links[i] |= 4;
+        links[i - cols] |= 8;
+      }
+    }
+    terrain.grid = { cols, rows, pass, links, cx, cy };
+  }
+  const { cols, rows, pass, links, cx, cy } = terrain.grid;
+  function nearest(x, y) {
+    const col = clamp(floor(x / CELL), 0, cols - 1);
+    const row = clamp(floor(y / CELL), 0, rows - 1);
+    let best = -1, bestD = Infinity;
+    for (let j = max(0, row - 2); j <= min(rows - 1, row + 2); j++) {
+      for (let k = max(0, col - 2); k <= min(cols - 1, col + 2); k++) {
+        const i = j * cols + k;
+        if (!pass[i]) continue;
+        const d = (cx(i) - x) ** 2 + (cy(i) - y) ** 2;
+        if (d < bestD) { best = i; bestD = d; }
+      }
+    }
+    return best;
+  }
+  const goal = nearest(target.x, target.y), start = nearest(me.x, me.y);
+  if (goal < 0 || start < 0) return direction(me, target);
+  if (!memory.route || memory.route.goal !== goal && tick - memory.route.tick >= 8 ||
+      memory.route.id !== target.id) {
+    const dist = new Int16Array(pass.length).fill(-1);
+    const queue = new Int16Array(pass.length);
+    const offsets = [-1, 1, -cols, cols];
+    let head = 0, tail = 1;
+    dist[goal] = 0;
+    queue[0] = goal;
+    while (head < tail) {
+      const c = queue[head++];
+      for (let k = 0; k < 4; k++) {
+        if (!(links[c] & (1 << k))) continue;
+        const next = c + offsets[k];
+        if (dist[next] >= 0) continue;
+        dist[next] = dist[c] + 1;
+        queue[tail++] = next;
+      }
+    }
+    memory.route = { dist, goal, tick, id: target.id };
+  }
+  const dist = memory.route.dist;
+  let waypoint = start, best = -Infinity;
+  for (let j = max(0, floor(start / cols) - 4);
+       j <= min(rows - 1, floor(start / cols) + 4); j++) {
+    for (let i = max(0, start % cols - 4); i <= min(cols - 1, start % cols + 4); i++) {
+      const c = j * cols + i;
+      if (dist[c] < 0 || dist[c] >= dist[start]) continue;
+      const dx = cx(c) - me.x, dy = cy(c) - me.y;
+      const length = hypot(dx, dy);
+      const score = (dist[start] - dist[c]) - length / 75;
+      if (score <= best || length < 5) continue;
+      const n = ceil(length / 8);
+      let valid = true;
+      for (let s = 1; s <= n; s++) {
+        if (!open(me.x + dx * s / n, me.y + dy * s / n, BODY + 0.5)) { valid = false; break; }
+      }
+      if (valid) { best = score; waypoint = c; }
+    }
+  }
+  if (waypoint === start && hypot(cx(start) - me.x, cy(start) - me.y) < 5) {
+    return direction(me, target);
+  }
+  return atan2(cy(waypoint) - me.y, cx(waypoint) - me.x);
+}
+
+// 观测可能晚一帧才执行。只在连续帧的实际转角能区分两种时序时更新估计。
+function synchronize(me, tick) {
+  if (!memory || tick <= memory.tick || tick - memory.tick > 6) {
+    memory = { enemies: new Map(), lag: 0, drive: 0, delta: 0, previous: 0 };
+  } else if (tick === memory.tick + 1) {
+    const actual = wrap(me.angle - memory.angle);
+    if (abs(memory.delta - memory.previous) > 0.001) {
+      if (abs(actual - memory.previous) < 1e-5) memory.lag = 1;
+      if (abs(actual - memory.delta) < 1e-5) memory.lag = 0;
+    }
+  } else {
+    memory.drive = memory.delta = memory.previous = 0;
+    memory.lag = 0;
+    memory.plan = null;
+  }
+  memory.tick = tick;
+  memory.angle = me.angle;
+}
+
+function canDrive(x, y, enemies, walls) {
+  if (!open(x, y, BODY, walls)) return false;
+  for (const e of enemies) {
+    if ((x - e.x) ** 2 + (y - e.y) ** 2 < 4 * BODY * BODY) return false;
+  }
+  return true;
+}
+
+function pendingPose(me, enemies) {
+  if (!memory.lag) return me;
+  const angle = wrap(me.angle + memory.delta);
+  const x = me.x + DRIVE * memory.drive * cos(angle);
+  const y = me.y + DRIVE * memory.drive * sin(angle);
+  const moved = canDrive(x, y, enemies);
+  return { angle, hp: me.hp, x: moved ? x : me.x, y: moved ? y : me.y,
+    cooldown: memory.fire ? 0.6 : max(0, me.cooldown - 1 / 30) };
+}
+
+// 速度用实际位移估计，另记连续同向的时间，避免把一次换向外推到整段航程。
+function track(input, me, tick, bullets) {
+  const tracks = new Map();
+  for (const raw of input) {
+    const last = memory.enemies.get(raw.id);
+    const gap = last ? tick - last.tick : 0;
+    let vx = gap ? (raw.x - last.raw.x) / gap : 0;
+    let vy = gap ? (raw.y - last.raw.y) / gap : 0;
+    if (vx * vx + vy * vy > DRIVE * DRIVE + 0.01) vx = vy = 0;
+    const stable = last && vx * last.vx + vy * last.vy > 8 ? last.stable + gap : 0;
+    const x = raw.x + memory.lag * vx, y = raw.y + memory.lag * vy;
+    const range = hypot(x - me.x, y - me.y);
+    // 刚发出的直行弹会在炮口外再走一帧。仅在位置和方向都吻合时
+    // 记录这次开火，未观察到的反弹或漏帧按对方随时可开火处理。
+    let fired = last ? last.fired : -Infinity;
+    const ux = cos(raw.angle), uy = sin(raw.angle);
+    for (const b of bullets) {
+      if (b.ownerId !== raw.id) continue;
+      if (abs(b.x - raw.x - (MUZZLE + SPEED) * ux) < 0.01 &&
+          abs(b.y - raw.y - (MUZZLE + SPEED) * uy) < 0.01 &&
+          b.vx * ux + b.vy * uy > 299.99) {
+        fired = tick - 1;
+        break;
+      }
+    }
+    const reload = max(0, fired + 18 - tick - memory.lag);
+    const turn = gap ? wrap(raw.angle - last.raw.angle) / gap : 0;
+    const curve = stable && last.turn * turn > 0 ? (last.turn + turn) / 2 : 0;
+    tracks.set(raw.id, {
+      raw, tick, x, y, vx, vy, stable, range, fired, reload, turn, curve, id: raw.id, hp: raw.hp,
+      clear: visible(me.x, me.y, x, y),
+      bearing: atan2(y - me.y, x - me.x),
+      facing: abs(wrap(atan2(me.y - y, me.x - x) - raw.angle))
+    });
+  }
+  memory.enemies = tracks;
+  return [...tracks.values()];
+}
+
+// 交点迭代时缩短不稳定轨迹的提前量。碰到墙就截断在最后可达处。
+function intercept(me, e, bankLength = 0) {
+  let dx = e.x - me.x, dy = e.y - me.y;
+  // 只延续最近数帧的转弯趋势，远距离时降低直线外推的权重。
+  const bend = e.curve * min(2.5, e.range / 24);
+  const vx = e.vx * cos(bend) - e.vy * sin(bend);
+  const vy = e.vy * cos(bend) + e.vx * sin(bend);
+  const trust = (0.52 + 0.48 * min(1, e.stable / 7)) *
+    (1 - min(0.25, abs(bend) * 0.6)) * clamp(1.24 - e.range / 700, 0.62, 1);
+  let t = 0;
+  for (let i = 0; i < (bankLength ? 1 : 3); i++) {
+    const length = bankLength || hypot(dx, dy);
+    t = min(36, max(1, (length - MUZZLE) / SPEED + 0.5)) * trust;
+    dx = e.x - me.x + t * vx;
+    dy = e.y - me.y + t * vy;
+  }
+  for (let step = min(t, 3); step <= t; step = min(step + 3, t)) {
+    if (!open(e.x + vx * step, e.y + vy * step, BODY)) {
+      t = max(0, step - 3);
+      break;
+    }
+    if (step === t) break;
+  }
+  return { x: e.x + vx * t, y: e.y + vy * t };
+}
+
+// 枚举镜像后用真实首撞面和第二段射线复核，过滤被其他障碍截断的反弹。
+function bankShot(me, p) {
+  let best = null, cost = Infinity;
+  function mirror(vertical, face, lo, hi) {
+    const a = vertical ? me.x : me.y;
+    const b = vertical ? p.x : p.y;
+    if ((a - face) * (b - face) <= 0) return;
+    const u = vertical ? me.y : me.x;
+    const v = vertical ? p.y : p.x;
+    const span = 2 * face - a - b;
+    const f = (face - a) / span;
+    const cross = u + (v - u) * f;
+    if (cross < lo + 3 || cross > hi - 3) return;
+    const length = hypot(span, v - u);
+    if (length > 620 || length * f < MUZZLE + 4) return;
+    const dx = vertical ? span : v - u, dy = vertical ? v - u : span;
+    const angle = atan2(dy, dx);
+    const score = length + 50 * abs(wrap(angle - me.angle));
+    if (score >= cost) return;
+    const hit = wallHit(me.x, me.y, dx, dy, 1, true);
+    if (hit.mask !== (vertical ? 1 : 2) || abs(hit.end - f) > 1e-6) return;
+    const x = me.x + dx * (f - 1e-6), y = me.y + dy * (f - 1e-6);
+    if (!visible(x, y, p.x, p.y)) return;
+    cost = score;
+    best = { angle, length, bank: true };
+  }
+  mirror(true, SHELL, 0, terrain.height);
+  mirror(true, terrain.width - SHELL, 0, terrain.height);
+  mirror(false, SHELL, 0, terrain.width);
+  mirror(false, terrain.height - SHELL, 0, terrain.width);
+  for (const w of terrain.reflectors) {
+    mirror(true, me.x < w.x ? w.x : w.r, w.y, w.b);
+    mirror(false, me.y < w.y ? w.y : w.b, w.x, w.r);
+  }
+  return best;
+}
+
+function selectTarget(me, enemies) {
+  let best, cost = Infinity;
+  for (const e of enemies) {
+    const p = intercept(me, e);
+    if (visible(me.x, me.y, p.x, p.y)) {
+      e.aim = { angle: direction(me, p), length: hypot(p.x - me.x, p.y - me.y), bank: false };
+    } else if (e.clear) {
+      e.aim = { angle: e.bearing, length: e.range, bank: false };
+    } else if (e.range < 600) {
+      const first = bankShot(me, p);
+      e.aim = first && first.length > e.range + 40 && e.stable >= 3
+        ? bankShot(me, intercept(me, e, first.length)) : first;
+    }
+    const turn = abs(wrap((e.aim ? e.aim.angle : e.bearing) - me.angle));
+    const distance = e.aim ? e.aim.length * 0.6 + e.range * 0.4 : e.range;
+    const score = distance + turn * 42 + (e.aim ? (e.aim.bank ? 85 : 0) : 235)
+      - (e.clear ? e.reload * 1.4 : 0) + e.hp * 43 - (e.id === memory.target ? 49 : 0) - (e.clear && e.range < 180 ? 90 : 0);
+    if (score < cost) { cost = score; best = e; }
+  }
+  memory.target = best.id;
+  return best;
+}
+
+// 先剔除追不上本车可达区域的弹，再按反弹后的首次接近时间排序。
+// 不区分归属，同一颗弹的一次 tick 可拆成多条线段，但风险只计一次。
+function incoming(bullets, me) {
+  const horizon = LOOK + memory.lag;
+  const nearby = [];
+  for (const b of bullets) {
+    const d2 = (me.x - b.x) ** 2 + (me.y - b.y) ** 2;
+    if (d2 < ((SPEED + DRIVE) * horizon + 34) ** 2) nearby.push({ b, d2 });
+  }
+  if (nearby.length > 64) {
+    nearby.sort((a, b) => a.d2 - b.d2);
+    nearby.length = 64;
+  }
+  const threats = [];
+  for (const { b } of nearby) {
+    const legs = trace(b.x, b.y, b.vx / 30, b.vy / 30, horizon);
+    const segments = [];
+    let priority = Infinity;
+    for (const p of legs) {
+      const rx = p.x - me.x, ry = p.y - me.y;
+      if (miss2(rx, ry, p.vx, p.vy, p.end - p.start) > (34 + DRIVE * p.end) ** 2) continue;
+      for (let k = max(memory.lag, floor(p.start)); k < p.end; k++) {
+        const t = max(p.start, k);
+        const dt = min(p.end, k + 1) - t;
+        const x = p.x + p.vx * (t - p.start), y = p.y + p.vy * (t - p.start);
+        const i = k + 1 - memory.lag;
+        const d2 = miss2(x - me.x, y - me.y, p.vx, p.vy, dt);
+        if (d2 > (34 + i * DRIVE) ** 2) continue;
+        priority = min(priority, i + max(0, sqrt(d2) - IMPACT) * 0.45);
+        segments.push({ i, x, y, vx: p.vx, vy: p.vy, dt });
+      }
+    }
+    if (segments.length) threats.push({ segments, priority });
+  }
+  threats.sort((a, b) => a.priority - b.priority);
+  return threats.slice(0, 18);
+}
+
+const pathX = new Float64Array(LOOK + 1);
+const pathY = new Float64Array(LOOK + 1);
+const chosenX = new Float64Array(LOOK + 1);
+const chosenY = new Float64Array(LOOK + 1);
+
+// 先移动车身，再对该帧内整条线段求最近点。真碰撞与擦边留量分开计分。
+function pathRisk(threats) {
+  let total = 0;
+  for (const threat of threats) {
+    let peak = 0;
+    for (const s of threat.segments) {
+      const x = s.x - pathX[s.i], y = s.y - pathY[s.i];
+      if (abs(x) > 44 || abs(y) > 44) continue;
+      const d2 = miss2(x, y, s.vx, s.vy, s.dt);
+      if (d2 > 34 * 34) continue;
+      const d = sqrt(d2);
+      const urgency = 1 / (1 + 0.013 * s.i * s.i);
+      if (d <= IMPACT) {
+        peak = 10 + (22 + (IMPACT - d) * 0.4) * urgency;
+        break;
+      }
+      peak = max(peak, (34 - d) ** 2 * 0.026 * urgency);
+    }
+    total += peak;
+  }
+  return total;
+}
+
+// 按最终朝向模拟一段受转速限制的弧线，可在途中变速或倒车。
+// 留存上帧最优轨迹的剩余部分，避免连续重规划时丢掉已找到的脱离路线。
+function steer(me, enemies, target, threats, tick) {
+  const aim = target.aim;
+  const ready = me.cooldown <= 1 / 30;
+  const heading = target.clear ? target.bearing : routeHeading(me, target, tick);
+  const ux = cos(heading), uy = sin(heading);
+  // 对手处于冷却或背向本车时靠近。附近还有其他敌人能直射时保持机动空间。
+  const flanked = enemies.some(e => e !== target && e.clear && e.range < 300);
+  const opening = !flanked && me.hp > 1 && (target.reload > 9 || target.facing > 2.1);
+  const standOff = me.hp === 1 || flanked ? 224 : opening ? 138 : 184;
+
+  // 本帧所有轨迹共享同一个可达区域，只保留范围内的碰撞体。
+  const reach = LOOK * DRIVE;
+  const pad = reach + BODY;
+  const localWalls = terrain.walls.filter(w => w.x <= me.x + pad && w.r >= me.x - pad &&
+    w.y <= me.y + pad && w.b >= me.y - pad);
+  const localTanks = enemies.filter(e => e.range <= reach + BODY * 2);
+  const navigating = !target.clear && (!aim || aim.bank);
+  const assigned = aim ? aim.angle : heading;
+  const turnNeed = abs(wrap(assigned - me.angle));
+  const wantAim = !aim ? 0.2 : (ready ? 2.6 : me.cooldown < 0.22 ? 1.5 : 0.5);
+  let best, value = -Infinity;
+
+  function consider(facing, drive, change = 0, next = drive, exit = facing) {
+    let x = me.x, y = me.y, angle = me.angle;
+    let error = wrap(facing - angle);
+    const delta = clamp(error, -TURN, TURN);
+    let blocked = 0, dx = 0, dy = 0;
+    for (let i = 1; i <= LOOK; i++) {
+      if (change && i === change + 1 && exit !== facing) error = wrap(exit - angle);
+      const correction = clamp(error, -TURN, TURN);
+      error -= correction;
+      angle += correction;
+      if (i === 1 || correction !== 0) {
+        dx = DRIVE * cos(angle);
+        dy = DRIVE * sin(angle);
+      }
+      const gear = change && i > change ? next : drive;
+      if (gear) {
+        const nx = x + dx * gear, ny = y + dy * gear;
+        if (canDrive(nx, ny, localTanks, localWalls)) { x = nx; y = ny; }
+        else if (i === 1) return;
+        else blocked++;
+      }
+      pathX[i] = x;
+      pathY[i] = y;
+    }
+
+    const risk = pathRisk(threats);
+    const moved = hypot(x - me.x, y - me.y);
+    const remaining = abs(wrap(assigned - me.angle - delta));
+    const aimNow = aim && ready && remaining < 1e-6;
+    let score = -risk + min(moved, 45) * 0.006 - blocked * 0.026;
+    score -= max(0, 39 - clearance(x, y)) * 0.028;
+    score += wantAim * (turnNeed - remaining);
+    if (aimNow) score += aim.bank ? 0.63 : 0.97;
+    if (navigating) {
+      score += ((x - me.x) * ux + (y - me.y) * uy) * 0.019;
+    } else {
+      const dist = hypot(target.x - x, target.y - y);
+      score += (abs(target.range - standOff) - abs(dist - standOff)) * 0.011;
+    }
+    for (const e of enemies) {
+      if (e.range > 340) continue;
+      const dist = hypot(e.x - x, e.y - y);
+      const exposed = e.clear && e.facing < 1.2 && e.reload < 9;
+      const radius = exposed ? 173 : e.clear ? (e.reload > 9 ? 121 : 141) : 93;
+      score -= max(0, radius - dist) * (exposed ? 0.037 : 0.018);
+      if (exposed) {
+        const side = abs((x - me.x) * (e.y - me.y) - (y - me.y) * (e.x - me.x)) / e.range;
+        score += min(36, side) * (e.range < 210 ? 0.014 : 0.006);
+      }
+      if (e !== target && e.clear && dist < 225 && !visible(x, y, e.x, e.y)) score += 0.32;
+    }
+    if (drive === memory.drive) score += 0.055;
+    if (delta * memory.delta < 0) score -= 0.035;
+    if (score <= value) return;
+    value = score;
+    if (ready && aim) {
+      chosenX.set(pathX);
+      chosenY.set(pathY);
+    }
+    best = { delta, drive, facing, change, next, exit, risk, x: pathX[1], y: pathY[1] };
+  }
+
+  const last = memory.plan;
+  if (last) {
+    if (last.change === 1) consider(last.exit, last.next);
+    else consider(last.facing, last.drive, max(0, last.change - 1), last.next, last.exit);
+  }
+  for (const drive of [1, -1, 0]) {
+    consider(assigned, drive);
+    if (drive) {
+      consider(me.angle, drive);
+      consider(drive > 0 ? heading : heading + PI, drive);
+      for (const offset of [-1.65, -0.85, -0.42, 0.42, 0.85, 1.65]) {
+        consider(me.angle + offset, drive);
+      }
+    }
+  }
+  // 只有基础轨迹仍有风险时才扩展刹停、先转后走和中途换向。
+  if (best.risk > 0.32) {
+    for (const offset of [-1.9, 0, 1.9]) {
+      const facing = me.angle + offset;
+      for (const drive of [-1, 1]) {
+        consider(facing, 0, 3, drive);
+        consider(facing, drive, 5, 0);
+        for (const change of [2, 5, 8, 11]) consider(facing, drive, change, -drive);
+      }
+    }
+  }
+  // 多条弹道交叉时，一段匀转弧线可能无法同时躲过两次交汇。
+  // 让前半段保持当前的避让方向，后半段再转向、反打或反向驶出。
+  if (best.risk > 0.8) {
+    const first = best;
+    for (const cut of [3, 7, 11]) {
+      for (const side of [-1, 1]) {
+        const out = me.angle + side * 1.8;
+        consider(first.facing, first.drive, cut, 1, out);
+        consider(first.facing, first.drive, cut, -1, out);
+        for (const gear of [1, -1]) {
+          consider(out, gear, cut, gear, me.angle - side * 1.2);
+          consider(out, gear, cut, -gear, me.angle - side * 1.2);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+// 用移动后的真实炮口验证所选射线。允许在转向途中抓住近距离的命中窗口，
+// 但要求射线到达预计交点，且最早几次反弹不会立刻回到本车附近。
+function shouldFire(me, target, plan) {
+  const aim = target.aim;
+  if (!aim || me.cooldown > 1 / 30 || aim.length > 680) return false;
+  // 敌人刚换向或持续转弯时，远处的交点不可靠。短暂等候，避免长期压住开火。
+  const uncertain = (target.stable < 4 && target.vx ** 2 + target.vy ** 2 > 1) ||
+    abs(target.curve) > 0.08;
+  if (uncertain && aim.length > (aim.bank ? 235 : 290) && memory.wait < 6) return false;
+  const angle = me.angle + plan.delta;
+  const error = abs(wrap(aim.angle - angle));
+  if (error * aim.length > (aim.bank ? 0.01 : 10)) return false;
+  const ux = cos(angle), uy = sin(angle);
+  const { x, y } = plan;
+  const mx = x + MUZZLE * ux, my = y + MUZZLE * uy;
+  if (mx < SHELL || my < SHELL || mx > terrain.width - SHELL || my > terrain.height - SHELL ||
+      !visible(x, y, mx, my)) return false;
+
+  const travel = (aim.length - MUZZLE - DRIVE * plan.drive) / SPEED;
+  const legs = trace(mx, my, SPEED * ux, SPEED * uy, max(30, travel + 1));
+  const last = legs[aim.bank ? 1 : 0];
+  if (!last || last.start > travel || last.end < travel - 0.01) return false;
+  for (const p of legs) {
+    if (!p.reflected || p.start > 28) continue;
+    const d2 = miss2(p.x - x, p.y - y, p.vx, p.vy, p.end - p.start);
+    if (d2 < (p.start < 14 ? 38 : 28) ** 2) return false;
+    for (let k = floor(p.start); k < min(LOOK, p.end); k++) {
+      const t = max(k, p.start);
+      const dx = p.x + p.vx * (t - p.start) - chosenX[k + 1];
+      const dy = p.y + p.vy * (t - p.start) - chosenY[k + 1];
+      if (miss2(dx, dy, p.vx, p.vy, min(p.end, k + 1) - t) < (IMPACT + 3) ** 2) return false;
+    }
+  }
+  return true;
+}
+
+// 输入为当前快照。每次只执行最优轨迹的第一步，下次用新观测重新规划。
+function decide(observation) {
+  const { self, enemies: input, tick, bullets, map } = observation;
+  if (self.hp <= 0 || !input.length) return STOP;
+  syncTerrain(map);
+  synchronize(self, tick);
+  const me = pendingPose(self, input);
+  const enemies = track(input, me, tick, bullets);
+  memory.wait = me.cooldown > 1 / 30 ? 0 : (memory.wait || 0) + 1;
+  const target = selectTarget(me, enemies);
+  const plan = steer(me, enemies, target, incoming(bullets, me), tick);
+  const fire = shouldFire(me, target, plan);
+  memory.plan = plan;
+  memory.drive = plan.drive;
+  memory.previous = memory.delta;
+  memory.delta = plan.delta;
+  memory.fire = fire;
+  return {
+    move: plan.drive > 0 ? "forward" : plan.drive < 0 ? "backward" : "stop",
+    turn: plan.delta > 0 ? "right" : plan.delta < 0 ? "left" : "none",
+    turnAmount: min(1, abs(plan.delta) / TURN),
+    fire
+  };
 }

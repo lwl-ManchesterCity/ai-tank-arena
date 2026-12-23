@@ -15,6 +15,16 @@ export const BULLET_SPEED = 300;
 export const BULLET_RADIUS = 3;
 export const FIRE_COOLDOWN = 0.6;
 export const DECISION_TIMEOUT_MS = 20;
+export const CONTROL_ZONE = { x: 480, y: 200, radius: 42, ticksPerPoint: 3 * TICK_RATE } as const;
+export const REPAIR_PADS = [
+  { id: 'west', x: 120, y: 245 },
+  { id: 'east', x: 840, y: 395 },
+] as const;
+export const REPAIR_RADIUS = 24;
+export const REPAIR_FIRST_TICK = 15 * TICK_RATE;
+export const REPAIR_INTERVAL_TICKS = 20 * TICK_RATE;
+export const REPAIR_AMOUNT = 1;
+export const BOUNCE_EFFECT_TICKS = 6;
 export const DEFAULT_ACTION = { move: 'stop', turn: 'none', fire: false } as const;
 
 export const BOTS: BotDefinition[] = [
@@ -28,6 +38,8 @@ export const BOT_CATALOG: BotDefinition[] = [
   ...BOTS,
   { id: 'minimax', name: 'MiniMax', color: '#9b6ce4', file: 'minimax/bot.js' },
   { id: 'step5', name: 'Step-5', color: '#e16b55', file: 'step5/bot.js' },
+  { id: 'glm4', name: 'GLM', color: '#31a6bd', file: 'glm4/bot.js' },
+  { id: 'gemini', name: 'Gemini', color: '#435fc4', file: 'gemini/bot.js' },
 ];
 
 export const SPAWNS = [

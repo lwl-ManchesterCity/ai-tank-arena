@@ -4,7 +4,7 @@ import type { PublicState } from '../shared/types';
 export function interpolateState(previous: PublicState, current: PublicState, progress: number): PublicState {
   const t = Math.max(0, Math.min(1, progress));
   if (previous.status !== 'running' || current.status !== 'running' || current.tick !== previous.tick + 1 ||
-      previous.seed !== current.seed || previous.mode !== current.mode || previous.speed !== current.speed) return current;
+      previous.seed !== current.seed || previous.mode !== current.mode || previous.ruleset !== current.ruleset || previous.speed !== current.speed) return current;
   const tanks = new Map(previous.tanks.map((tank) => [tank.id, tank]));
   const bullets = new Map(previous.bullets.map((bullet) => [bullet.id, bullet]));
   return {
