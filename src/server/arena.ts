@@ -152,7 +152,9 @@ export class Arena {
     const engine = this.engine;
     const token = this.matchToken;
     if (!pool) return;
-    const observations = engine.tanks.filter((tank) => tank.alive).map((tank) => ({ tank, observation: engine.observationFor(tank.id) }));
+    const observations = engine.tanks
+      .filter((tank) => tank.alive && !pool.isBusy(tank.id))
+      .map((tank) => ({ tank, observation: engine.observationFor(tank.id) }));
     // Workers run independently; physics never awaits a decision or the whole group.
     for (const { tank, observation } of observations) {
       void pool.decide(tank.id, observation).then((result) => {

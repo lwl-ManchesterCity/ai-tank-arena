@@ -30,6 +30,7 @@ interface WorkerSlot {
   pending?: PendingDecision;
   sequence: number;
   ready: boolean;
+  readyWaiters: Array<() => void>;
   waiters: Array<{ observation: Observation; resolve: (result: DecisionResult) => void }>;
 }
 
@@ -64,16 +65,45 @@ export class SandboxPool {
       const algorithm = loadAlgorithm(fileURLToPath(new URL(`../../bots/${bot.file}`, import.meta.url)));
       pool.slots.set(bot.id, pool.createSlot(bot.id, algorithm.source, algorithm.filename));
     }));
+    await pool.waitReady();
     return pool;
+  }
+
+  waitReady(timeoutMs = 500): Promise<void> {
+    const pending = [...this.slots.values()].filter((slot) => !slot.ready);
+    if (!pending.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      let remaining = pending.length;
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      for (const slot of pending) {
+        slot.readyWaiters.push(() => {
+          remaining--;
+          if (remaining <= 0) done();
+        });
+      }
+    });
+  }
+
+  isBusy(id: string): boolean {
+    const slot = this.slots.get(id);
+    return !slot || !slot.ready || Boolean(slot.pending);
   }
 
   private createSlot(id: string, source: string, filename: string): WorkerSlot {
     const worker = new Worker(new URL('./worker.cjs', import.meta.url));
-    const slot: WorkerSlot = { worker, source, filename, sequence: 0, ready: false, waiters: [] };
+    const slot: WorkerSlot = { worker, source, filename, sequence: 0, ready: false, readyWaiters: [], waiters: [] };
+    const notifyReady = () => {
+      for (const resolve of slot.readyWaiters.splice(0)) resolve();
+    };
     worker.on('message', (message) => {
       if (this.stopped || ![...this.slots.values()].includes(slot)) return;
       if (message.type === 'ready') {
         slot.ready = true;
+        notifyReady();
         const id = this.idFor(slot);
         const waiters = slot.waiters.splice(0);
         for (const waiter of waiters) void this.decide(id, waiter.observation).then(waiter.resolve);
@@ -96,7 +126,10 @@ export class SandboxPool {
       });
     });
     worker.on('message', (message) => {
-      if (message.type === 'error' && message.requestId === -1) this.restart(slot);
+      if (message.type === 'error' && message.requestId === -1) {
+        notifyReady();
+        this.restart(slot);
+      }
     });
     worker.on('error', (error) => {
       const pending = slot.pending;
