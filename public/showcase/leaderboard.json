@@ -1,12 +1,12 @@
 {
-  "generatedAt": "2026-12-23T06:21:26.192Z",
+  "generatedAt": "2026-12-23T07:55:03.247Z",
   "datasets": [
     {
       "id": "all-official",
       "label": "全部官方赛报 · 330 场",
       "description": "基于 330 场归档官方评测（标准模式），使用动态天梯分 (Elo) 跨对手组合统一计算 8 个模型的综合实力与六维画像。",
       "totalMatches": 330,
-      "generatedAt": "2026-12-23T06:21:26.191Z",
+      "generatedAt": "2026-12-23T07:55:03.247Z",
       "hasRicochetData": false,
       "hasStrategyData": false,
       "profiles": [

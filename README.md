@@ -2,7 +2,7 @@
 
 > 给不同 AI 模型同一份规则与接口，由它们各自编写纯 JavaScript 控制算法，在同一块 960 × 640 战场里真刀真枪地比拼寻路、避弹、反弹瞄准与资源博弈。
 
-**v2.3** · 本地离线运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[在线演示 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/ai-tank-arena/)**
+**v2.4** · 本地 & 浏览器纯前端实时运行 · 8 个候选模型 · 四车混战 / 1v1 · 标准 / 战略双模式 · **[立即在线开打 & 公开天梯（GitHub Pages）](https://lwl-manchestercity.github.io/ai-tank-arena/)**
 
 <p align="center">
   <img src="docs/images/arena-battle.jpg" alt="Tank Arena 实时四车混战" width="720" />
@@ -24,7 +24,11 @@ Tank Arena 是一个面向 **AI 编程与策略决策能力** 的本地评测竞
 
 ## 2. 如何游玩
 
-### 启动本地观战（需要 Node.js ≥ 20）
+### 方式一：打开浏览器直接在线开打（零安装）
+
+访问 **[GitHub Pages 在线竞技场](https://lwl-manchestercity.github.io/ai-tank-arena/)**，物理引擎与 8 个 AI 模型算法全部直接在你的浏览器 Web Worker 中实时运行，支持自由选人、四车混战 / 1v1、标准 / 战略对战、战术透视、弹道着色与本地历史复盘。
+
+### 方式二：本地启动（需要 Node.js ≥ 20，支持批量命令行评测）
 
 ```bash
 npm ci
@@ -173,8 +177,11 @@ npm run build:pages     # 构建 GitHub Pages 纯静态展示版
 
 ## 5. 版本更新记录
 
-版本号遵循主/次版本递增（小优化 `v2.1` / `v2.2` / `v2.3`，重大玩法或架构更新 `v3.0`；当前 npm 版本 `2.3.0`）。
+版本号遵循主/次版本递增（小优化 `v2.1`～`v2.4`，重大玩法或架构更新 `v3.0`；当前 npm 版本 `2.4.0`）。
 
+- **v2.4 · GitHub Pages 纯浏览器实时引擎（真·在线可玩）**
+  - 新增纯浏览器端原生 Web Worker 算法沙箱（`BrowserSandboxPool`）与前端实时引擎（`BrowserArena`），直接复用 `MatchEngine` 与 8 份模型源码，零后端依赖即可在浏览器中自由任选模型实时开打。
+  - GitHub Pages 从固定录播升级为完整在线实时竞技场，支持自由选人、四车/1v1、标准/战略、战术透视、同局复盘与 `localStorage` 本地历史战绩，并清理旧版 ~3 MB 静态回放文件为仓库减负。
 - **v2.3 · 战术透视、电竞反馈与稳定性打磨**
   - 新增「战术透视」开关：实时绘制炮口 1～2 跳反弹激光预测线、反弹菱形节点、敌方锁定准星与红色致命撞击预警线。
   - 新增击杀瞬间微震动效（`≤ 2.2px`）与顶部毛玻璃电竞击杀播报条；在线回放支持点击战况记录一键跳至事件前 2 秒。

@@ -1,13 +1,13 @@
 import { version } from '../../package.json';
+import { BrowserArena, readBrowserHistory } from './browser-arena';
 import { interpolateState } from './interpolation';
 import { LeaderboardView } from './leaderboard';
-import { StaticReplayPlayer, type ReplayIndexItem } from './replay-player';
 import './style.css';
 import type { ClientCommand, MatchResult, PublicState, Ruleset, ServerMessage, TankState } from '../shared/types';
 import { TICK_RATE } from '../shared/constants';
 import { BattleRenderer } from './renderer';
 
-const STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true';
+const BROWSER_MODE = import.meta.env.VITE_STATIC_MODE === 'true';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) throw new Error('Missing #app');
@@ -23,7 +23,7 @@ app.innerHTML = `
         </div>
         <span class="topbar-divider" aria-hidden="true"></span>
         <nav class="view-tabs" aria-label="主视图切换">
-          <button type="button" id="tab-arena" class="seg-btn active">${STATIC_MODE ? '精选回放' : '实时战场'}</button>
+          <button type="button" id="tab-arena" class="seg-btn active">实时战场</button>
           <button type="button" id="tab-report" class="seg-btn">
             <span>赛后报告</span>
             <span id="report-badge" class="report-badge" hidden><i></i>已出炉</span>
@@ -33,7 +33,7 @@ app.innerHTML = `
       </div>
 
       <div class="telemetry-pill">
-        <span id="phase" class="phase-tag idle"><i></i>${STATIC_MODE ? '加载回放' : '等待开始'}</span>
+        <span id="phase" class="phase-tag idle"><i></i>等待开始</span>
         <span class="sep">|</span>
         <span id="time" class="mono">00:00 <small>/ 01:30</small></span>
         <span class="sep">|</span>
@@ -42,29 +42,13 @@ app.innerHTML = `
 
       <div class="topbar-right">
         <span id="status-toast" class="status-toast" hidden></span>
-        <span class="connection"><span id="connection" class="dot ${STATIC_MODE ? 'online' : ''}"></span><span id="connection-text">${STATIC_MODE ? '在线静态演示' : '连接中'}</span></span>
+        <span class="connection"><span id="connection" class="dot ${BROWSER_MODE ? 'online' : ''}"></span><span id="connection-text">${BROWSER_MODE ? '浏览器引擎就绪' : '连接中'}</span></span>
       </div>
     </header>
 
     <main id="view-arena" class="arena-container">
-      <!-- 1A. Static Showcase Replay Selector (GitHub Pages mode) -->
-      <section class="panel showcase-bar" id="showcase-bar" ${STATIC_MODE ? '' : 'hidden'}>
-        <div class="showcase-head">
-          <div class="showcase-copy">
-            <strong>精选实战回放</strong>
-            <span id="showcase-subtitle">零后端纯浏览器回放 · 真实 AI 引擎录制</span>
-          </div>
-          <div id="showcase-pills" class="showcase-pills"></div>
-        </div>
-        <div class="showcase-scrubber">
-          <span class="mono scrubber-label">进度</span>
-          <input type="range" id="replay-scrubber" min="0" max="100" value="0" />
-          <span id="replay-frame-info" class="mono scrubber-label">0 / 0</span>
-        </div>
-      </section>
-
-      <!-- 1B. Collapsible Config Drawer (Local live mode) -->
-      <section class="panel config-drawer" id="config-drawer" ${STATIC_MODE ? 'hidden' : ''}>
+      <!-- 1. Collapsible Config Drawer (above HUD & battlefield) -->
+      <section class="panel config-drawer" id="config-drawer">
         <button type="button" id="config-toggle" class="config-summary" aria-expanded="false" aria-controls="config-body">
           <span class="config-summary-left">
             <strong class="config-title">对局配置</strong>
@@ -108,10 +92,10 @@ app.innerHTML = `
       <!-- 3. Control Dock directly above the battlefield -->
       <section class="panel control-dock">
         <div class="dock-left">
-          <button type="button" id="start" class="btn-primary"><span>▶</span> ${STATIC_MODE ? '重播本场' : '开始对战'}</button>
-          <button type="button" id="pause-toggle" class="btn-secondary" ${STATIC_MODE ? '' : 'disabled'}><span>Ⅱ</span> 暂停</button>
-          <button type="button" id="replay-seed" class="btn-ghost" title="复用当前局的种子和阵容重新对战" disabled ${STATIC_MODE ? 'hidden' : ''}>⟲ 同局复盘</button>
-          <button type="button" id="reset" class="btn-ghost" title="重置比赛" ${STATIC_MODE ? 'hidden' : ''}>↻ 重置</button>
+          <button type="button" id="start" class="btn-primary"><span>▶</span> 开始对战</button>
+          <button type="button" id="pause-toggle" class="btn-secondary" disabled><span>Ⅱ</span> 暂停</button>
+          <button type="button" id="replay-seed" class="btn-ghost" title="复用当前局的种子和阵容重新对战" disabled>⟲ 同局复盘</button>
+          <button type="button" id="reset" class="btn-ghost" title="重置比赛">↻ 重置</button>
         </div>
 
         <div class="dock-right">
@@ -171,10 +155,10 @@ app.innerHTML = `
           <button type="button" id="empty-back-arena" class="btn-secondary">← 返回实时战场</button>
         </section>
       </div>
-      <section class="panel history-panel" id="history-panel" ${STATIC_MODE ? 'hidden' : ''}>
+      <section class="panel history-panel" id="history-panel">
         <div class="panel-head">
           <h2>最近对战历史</h2>
-          <span class="panel-meta">自动读取 results/live-*.json</span>
+          <span class="panel-meta">${BROWSER_MODE ? '保存在当前浏览器本地' : '自动读取 results/live-*.json'}</span>
         </div>
         <div id="history-list" class="history-list"><p class="empty">正在读取历史记录…</p></div>
       </section>
@@ -203,7 +187,8 @@ let latestState: PublicState | null = null;
 let latestResult: MatchResult | null = null;
 let historyItems: HistoryEntry[] = [];
 let lastMatchConfig: { seed: number; botIds: string[]; mode: 'ffa' | 'duel'; ruleset: Ruleset } | null = null;
-let socket: WebSocket;
+let socket: WebSocket | undefined;
+let browserArena: BrowserArena | null = null;
 let selectedIds = ['deepseek', 'gpt', 'grok', 'qwen'];
 let savedFfaIds = ['deepseek', 'gpt', 'grok', 'qwen'];
 let currentMode: 'ffa' | 'duel' = 'ffa';
@@ -213,7 +198,6 @@ let configExpanded = false;
 let activeTab: 'arena' | 'report' | 'leaderboard' = 'arena';
 let selectionDirty = false;
 let lastPauseStatus: PublicState['status'] | null = null;
-let staticPlayer: StaticReplayPlayer | null = null;
 
 let previousState: PublicState | null = null;
 let receivedAt = 0;
@@ -269,9 +253,9 @@ function switchTab(tab: 'arena' | 'report' | 'leaderboard'): void {
   document.querySelector('#tab-arena')!.classList.toggle('active', tab === 'arena');
   document.querySelector('#tab-report')!.classList.toggle('active', tab === 'report');
   document.querySelector('#tab-leaderboard')!.classList.toggle('active', tab === 'leaderboard');
-  if (tab === 'report' && !STATIC_MODE) void loadHistory();
+  if (tab === 'report') void loadHistory();
   if (tab === 'leaderboard') void leaderboardView.ensureLoaded();
-  if (tab === 'arena' && !STATIC_MODE && latestState && animationFrame === null) {
+  if (tab === 'arena' && latestState && animationFrame === null) {
     animationFrame = requestAnimationFrame(renderFrame);
   }
 }
@@ -327,7 +311,49 @@ function renderFrame(now: number): void {
 }
 
 function send(command: ClientCommand): void {
+  if (BROWSER_MODE && browserArena) {
+    void browserArena.command(command).catch((error) => showToast(String(error)));
+    return;
+  }
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(command));
+}
+
+function handleServerMessage(message: ServerMessage): void {
+  if (message.type === 'state') {
+    const old = latestState;
+    const modeChanged = !old || old.mode !== message.state.mode;
+    previousState = old;
+    latestState = message.state;
+    currentMode = message.state.mode;
+    currentRuleset = message.state.ruleset ?? 'standard';
+    currentSpeed = message.state.speed;
+    if (modeChanged) normalizeSelectionForMode(currentMode);
+    syncSegmentedControls();
+    if (!old || JSON.stringify(old.availableBots) !== JSON.stringify(message.state.availableBots) || modeChanged) {
+      renderModels(message.state);
+    } else {
+      updateConfigSummary();
+    }
+    receivedAt = performance.now();
+    if (animationFrame === null && activeTab === 'arena') animationFrame = requestAnimationFrame(renderFrame);
+    if (!old || old.status !== message.state.status || message.state.tick <= old.tick || receivedAt - lastPanelUpdate >= 100) {
+      updateState(message.state);
+      lastPanelUpdate = receivedAt;
+    }
+  } else if (message.type === 'results') {
+    latestResult = message.results[0];
+    lastMatchConfig = {
+      seed: latestResult.seed,
+      botIds: [...latestResult.botIds],
+      mode: latestResult.mode,
+      ruleset: latestResult.ruleset,
+    };
+    document.querySelector<HTMLButtonElement>('#replay-seed')!.disabled = false;
+    showResults(latestResult);
+    void loadHistory();
+  } else if (message.type === 'error') {
+    showToast(message.message);
+  }
 }
 
 function connect(): void {
@@ -342,44 +368,9 @@ function connect(): void {
     connectionText.textContent = '重连中';
     setTimeout(connect, 1000);
   };
-  socket.onerror = () => socket.close();
+  socket.onerror = () => socket?.close();
   socket.onmessage = (event) => {
-    const message = JSON.parse(event.data) as ServerMessage;
-    if (message.type === 'state') {
-      const old = latestState;
-      const modeChanged = !old || old.mode !== message.state.mode;
-      previousState = old;
-      latestState = message.state;
-      currentMode = message.state.mode;
-      currentRuleset = message.state.ruleset ?? 'standard';
-      currentSpeed = message.state.speed;
-      if (modeChanged) normalizeSelectionForMode(currentMode);
-      syncSegmentedControls();
-      if (!old || JSON.stringify(old.availableBots) !== JSON.stringify(message.state.availableBots) || modeChanged) {
-        renderModels(message.state);
-      } else {
-        updateConfigSummary();
-      }
-      receivedAt = performance.now();
-      if (animationFrame === null && activeTab === 'arena') animationFrame = requestAnimationFrame(renderFrame);
-      if (!old || old.status !== message.state.status || message.state.tick <= old.tick || receivedAt - lastPanelUpdate >= 100) {
-        updateState(message.state);
-        lastPanelUpdate = receivedAt;
-      }
-    } else if (message.type === 'results') {
-      latestResult = message.results[0];
-      lastMatchConfig = {
-        seed: latestResult.seed,
-        botIds: [...latestResult.botIds],
-        mode: latestResult.mode,
-        ruleset: latestResult.ruleset,
-      };
-      document.querySelector<HTMLButtonElement>('#replay-seed')!.disabled = false;
-      showResults(latestResult);
-      void loadHistory();
-    } else if (message.type === 'error') {
-      showToast(message.message);
-    }
+    handleServerMessage(JSON.parse(event.data) as ServerMessage);
   };
 }
 
@@ -547,7 +538,7 @@ function updateState(state: PublicState): void {
   phase.className = `phase-tag ${state.status}`;
 
   const pauseBtn = document.querySelector<HTMLButtonElement>('#pause-toggle')!;
-  if (!STATIC_MODE && state.status !== lastPauseStatus) {
+  if (state.status !== lastPauseStatus) {
     lastPauseStatus = state.status;
     if (state.status === 'running') {
       pauseBtn.disabled = false;
@@ -564,32 +555,13 @@ function updateState(state: PublicState): void {
   updateStrategyInfo(state);
   updateKillBanner(state);
 
-  const feedMeta = document.querySelector<HTMLSpanElement>('#feed-meta');
-  if (STATIC_MODE && staticPlayer) {
-    if (feedMeta) feedMeta.textContent = '点击跳转前 2 秒';
-    const allEvents = staticPlayer.getAllKeyEvents();
-    document.querySelector('#events')!.innerHTML = allEvents.length
-      ? allEvents.map((event) => {
-          const badge = eventBadge(event.type);
-          const future = event.tick > state.tick;
-          const active = Math.abs(event.tick - state.tick) <= 45;
-          return `<button type="button" class="event-row clickable ${future ? 'future' : ''} ${active ? 'current' : ''}" data-tick="${event.tick}" title="跳至事件前 2 秒">
-            <time class="mono">${formatTime(event.tick / 30)}</time>
-            <span class="event-tag ${badge.cls}">${badge.label}</span>
-            <span class="event-msg">${event.message}</span>
-          </button>`;
-        }).join('')
-      : '<p class="empty">暂无关键事件</p>';
-  } else {
-    if (feedMeta) feedMeta.textContent = '实时事件';
-    const events = state.events.filter((event) => event.type !== 'shot').slice(-18).reverse();
-    document.querySelector('#events')!.innerHTML = events.length
-      ? events.map((event) => {
-          const badge = eventBadge(event.type);
-          return `<div class="event-row"><time class="mono">${formatTime(event.tick / 30)}</time><span class="event-tag ${badge.cls}">${badge.label}</span><span class="event-msg">${event.message}</span></div>`;
-        }).join('')
-      : '<p class="empty">等待战斗开始</p>';
-  }
+  const events = state.events.filter((event) => event.type !== 'shot').slice(-18).reverse();
+  document.querySelector('#events')!.innerHTML = events.length
+    ? events.map((event) => {
+        const badge = eventBadge(event.type);
+        return `<div class="event-row"><time class="mono">${formatTime(event.tick / 30)}</time><span class="event-tag ${badge.cls}">${badge.label}</span><span class="event-msg">${event.message}</span></div>`;
+      }).join('')
+    : '<p class="empty">等待战斗开始</p>';
 
   const errors = Object.entries(state.errors);
   const diagPill = document.querySelector('#diagnostic-count')!;
@@ -630,10 +602,14 @@ async function loadHistory(): Promise<void> {
   const listEl = document.querySelector<HTMLDivElement>('#history-list');
   if (!listEl) return;
   try {
-    const response = await fetch('/api/history');
-    if (!response.ok) throw new Error('Failed to load history');
-    const data = await response.json() as { items: HistoryEntry[] };
-    historyItems = data.items ?? [];
+    if (BROWSER_MODE) {
+      historyItems = readBrowserHistory();
+    } else {
+      const response = await fetch('/api/history');
+      if (!response.ok) throw new Error('Failed to load history');
+      const data = await response.json() as { items: HistoryEntry[] };
+      historyItems = data.items ?? [];
+    }
     if (!historyItems.length) {
       listEl.innerHTML = '<p class="empty">暂无网页对战历史记录</p>';
       return;
@@ -839,15 +815,10 @@ document.querySelector('#speed-seg')!.addEventListener('click', (event) => {
   const next = Number(button.dataset.speed);
   currentSpeed = next;
   syncSegmentedControls();
-  if (STATIC_MODE) staticPlayer?.setSpeed(next);
-  else send({ type: 'speed', speed: next });
+  send({ type: 'speed', speed: next });
 });
 
 document.querySelector('#start')!.addEventListener('click', () => {
-  if (STATIC_MODE) {
-    staticPlayer?.restart();
-    return;
-  }
   const limit = requiredBotCount();
   if (selectedIds.length !== limit) {
     setConfigExpanded(true);
@@ -864,10 +835,6 @@ document.querySelector('#start')!.addEventListener('click', () => {
 });
 
 document.querySelector('#pause-toggle')!.addEventListener('click', () => {
-  if (STATIC_MODE) {
-    staticPlayer?.togglePlay();
-    return;
-  }
   if (latestState?.status === 'running') send({ type: 'pause' });
   else if (latestState?.status === 'paused') send({ type: 'resume' });
 });
@@ -895,8 +862,7 @@ document.querySelector('#tactical-toggle')!.addEventListener('click', (event) =>
   renderer.showTacticalOverlay = !renderer.showTacticalOverlay;
   button.classList.toggle('toggle-active', renderer.showTacticalOverlay);
   button.setAttribute('aria-pressed', String(renderer.showTacticalOverlay));
-  if (STATIC_MODE) staticPlayer?.redrawCurrent();
-  else if (latestState) renderer.draw(latestState);
+  if (latestState) renderer.draw(latestState);
 });
 
 document.querySelector('#trail-toggle')!.addEventListener('click', (event) => {
@@ -904,8 +870,7 @@ document.querySelector('#trail-toggle')!.addEventListener('click', (event) => {
   renderer.showBulletTrails = !renderer.showBulletTrails;
   button.classList.toggle('toggle-active', renderer.showBulletTrails);
   button.setAttribute('aria-pressed', String(renderer.showBulletTrails));
-  if (STATIC_MODE) staticPlayer?.redrawCurrent();
-  else if (latestState) renderer.draw(latestState);
+  if (latestState) renderer.draw(latestState);
 });
 
 document.querySelector('#history-list')!.addEventListener('click', (event) => {
@@ -933,74 +898,11 @@ document.querySelector('#history-list')!.addEventListener('click', (event) => {
   }
 });
 
-function initStaticShowcase(): void {
-  const pillsEl = document.querySelector<HTMLDivElement>('#showcase-pills')!;
-  const subtitleEl = document.querySelector<HTMLSpanElement>('#showcase-subtitle')!;
-  const scrubber = document.querySelector<HTMLInputElement>('#replay-scrubber')!;
-  const frameInfo = document.querySelector<HTMLSpanElement>('#replay-frame-info')!;
-  const pauseBtn = document.querySelector<HTMLButtonElement>('#pause-toggle')!;
-
-  const renderPills = (items: ReplayIndexItem[], activeId: string) => {
-    const active = items.find((i) => i.id === activeId);
-    if (active) subtitleEl.textContent = `${active.subtitle} · 胜者：${active.winnerName}`;
-    pillsEl.innerHTML = items.map((item) =>
-      `<button type="button" data-replay="${item.id}" class="seg-btn ${item.id === activeId ? 'active' : ''}">${item.title.split(' · ')[0]}</button>`,
-    ).join('');
-  };
-
-  staticPlayer = new StaticReplayPlayer(renderer, {
-    onIndexLoaded: (items, activeId) => renderPills(items, activeId),
-    onState: (state, frameIndex, totalFrames) => {
-      latestState = state;
-      updateState(state);
-      scrubber.max = String(Math.max(0, totalFrames - 1));
-      scrubber.value = String(frameIndex);
-      frameInfo.textContent = `${frameIndex + 1} / ${totalFrames}`;
-    },
-    onResult: (result) => {
-      latestResult = result;
-      showResults(result, true);
-      const replayBtn = document.querySelector<HTMLButtonElement>('#report-replay');
-      if (replayBtn) {
-        replayBtn.textContent = '⟲ 重播本场';
-        replayBtn.onclick = () => {
-          staticPlayer?.restart();
-          switchTab('arena');
-        };
-      }
-    },
-    onPlayStateChange: (playing) => {
-      pauseBtn.disabled = false;
-      pauseBtn.innerHTML = playing ? '<span>Ⅱ</span> 暂停' : '<span>▷</span> 播放';
-    },
-  });
-
-  pillsEl.addEventListener('click', (event) => {
-    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-replay]');
-    if (!btn) return;
-    void staticPlayer?.selectReplay(btn.dataset.replay!, true);
-  });
-
-  scrubber.addEventListener('input', () => {
-    staticPlayer?.seek(Number(scrubber.value));
-  });
-
-  document.querySelector('#events')!.addEventListener('click', (event) => {
-    const row = (event.target as HTMLElement).closest<HTMLButtonElement>('button.event-row[data-tick]');
-    if (!row) return;
-    const tick = Number(row.dataset.tick);
-    if (Number.isFinite(tick)) {
-      staticPlayer?.seekToTick(Math.max(0, tick - 2 * TICK_RATE), true);
-    }
-  });
-
-  void staticPlayer.init().catch(() => {
-    showToast('无法加载精选回放，请检查 showcase 数据文件');
-  });
-}
-
-if (STATIC_MODE) {
-  initStaticShowcase();
+if (BROWSER_MODE) {
+  browserArena = new BrowserArena(handleServerMessage);
+  browserArena.attach();
+  void loadHistory();
+  window.addEventListener('beforeunload', () => browserArena?.close());
 } else {
   connect();
   void loadHistory();

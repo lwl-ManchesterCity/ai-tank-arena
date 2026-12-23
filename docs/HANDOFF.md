@@ -3,7 +3,7 @@
 交接日期：2026-12-23  
 交接方向：Codex → Antigravity / Gemini  
 项目负责人：用户  
-当前已发布版本：v2.3（npm 版本 `2.3.0`）
+当前已发布版本：v2.4（npm 版本 `2.4.0`）
 
 ## 1. 项目定位与用户意图
 
@@ -312,3 +312,9 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 - 新增击杀瞬间微震与顶部电竞击杀播报条，在线回放支持点击战况记录跳至事件前 2 秒。
 - 修复实时模式 Worker 冷启动与高倍速误报异常（`pool.waitReady()` + `pool.isBusy()`），以及暂停按钮 100ms DOM 重绘导致的偶发丢点击问题。
 - 规整 README 图片尺寸与两列并排排版。
+
+## 12. v2.4 迭代记录（Antigravity / Gemini 更新，2026-12-23）
+
+- 实现浏览器端原生 Web Worker 算法沙箱（`src/client/browser-pool.ts`、`src/client/bot-sources.ts`）与纯前端实时引擎控制器（`src/client/browser-arena.ts`），复用同一套 `MatchEngine`。
+- GitHub Pages（`npm run build:pages`）升级为真·在线实时可玩竞技场：零后端即可自由选 8 个模型开四车混战 / 1v1、切标准/战略、开战术透视、查看赛后报告与 `localStorage` 本地历史复盘。
+- 移除旧版 ~3 MB 静态录播文件（`public/showcase/replays/`、`replay-player.ts`、`replay.ts`），仅保留 `public/showcase/leaderboard.json`（由 `npm run export:showcase` 毫秒级生成）。
