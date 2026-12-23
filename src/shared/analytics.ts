@@ -62,8 +62,8 @@ function normalizeAgainstMax(value: number, maxVal: number, floor = 18): number 
   return clamp(Math.round(floor + (value / maxVal) * (98 - floor)), 10, 99);
 }
 
-function deriveStyle(profile: Omit<ModelProfile, 'styleTag' | 'styleSummary'>, hasStrategyData: boolean): { styleTag: string; styleSummary: string } {
-  const { radar, winRate, avgSelfDamage, avgSurvivalSec, avgDamage, avgExecutionMs } = profile;
+function deriveStyle(profile: Omit<ModelProfile, 'styleTag' | 'styleSummary'>, hasStrategyData: boolean, hasRicochetData: boolean): { styleTag: string; styleSummary: string } {
+  const { radar, winRate, avgSelfDamage, avgSurvivalSec, avgDamage, avgExecutionMs, accuracy } = profile;
 
   if (winRate >= 0.65 && radar.firepower >= 80 && radar.discipline >= 80) {
     return {
@@ -77,28 +77,46 @@ function deriveStyle(profile: Omit<ModelProfile, 'styleTag' | 'styleSummary'>, h
       styleSummary: `善于争夺控制区与修复包资源，通过运营建立血量与积分优势。`,
     };
   }
-  if (radar.ricochet >= 82 && radar.ricochet >= radar.evasion) {
+  if (hasRicochetData && radar.ricochet >= 82 && radar.ricochet >= radar.evasion) {
     return {
-      styleTag: '精密几何流',
-      styleSummary: `命中与反弹角度计算精准，场均输出 ${avgDamage.toFixed(2)} 伤害。`,
+      styleTag: '精密反弹流',
+      styleSummary: `反弹命中率突出，善于利用墙体几何角度制造杀伤。`,
     };
   }
-  if (radar.evasion >= 82 && avgSurvivalSec >= 35) {
+  if (avgSurvivalSec >= 45 && radar.evasion >= 70) {
     return {
       styleTag: '铜墙避弹流',
-      styleSummary: `场均存活 ${avgSurvivalSec.toFixed(1)}s，弹幕规避与残局拉扯能力突出。`,
+      styleSummary: `场均存活 ${avgSurvivalSec.toFixed(1)}s，弹幕规避与强敌对抗韧性极强。`,
     };
   }
-  if (avgSelfDamage >= 0.5 && radar.firepower >= 55) {
+  if (avgSelfDamage >= 0.52 && avgDamage >= 1.5) {
     return {
       styleTag: '高危激进流',
-      styleSummary: `进攻欲望强、开火积极，但反弹自伤偏高，攻防风控有提升空间。`,
+      styleSummary: `进攻欲望强、场均输出 ${avgDamage.toFixed(2)}，但场均自伤 ${avgSelfDamage.toFixed(2)} 偏高。`,
     };
   }
-  if (radar.discipline >= 84 && radar.efficiency >= 82) {
+  if (avgDamage >= 2.2 && accuracy >= 0.12) {
+    return {
+      styleTag: '高效火力流',
+      styleSummary: `命中率 ${(accuracy * 100).toFixed(1)}%、场均伤害 ${avgDamage.toFixed(2)}，擅长持续火力压制。`,
+    };
+  }
+  if (avgSurvivalSec >= 34 && avgSelfDamage <= 0.35) {
+    return {
+      styleTag: '拉扯生存流',
+      styleSummary: `场均存活 ${avgSurvivalSec.toFixed(1)}s 且自伤控制良好，擅长中后期拉扯消耗。`,
+    };
+  }
+  if (avgSelfDamage <= 0.25 && avgDamage >= 0.8) {
     return {
       styleTag: '稳健风控流',
-      styleSummary: `自伤极低且决策耗时仅 ${avgExecutionMs.toFixed(2)}ms，胜负转化有待加强。`,
+      styleSummary: `自伤极低（${avgSelfDamage.toFixed(2)}/场）且决策耗时 ${avgExecutionMs.toFixed(2)}ms，进攻转化有待加强。`,
+    };
+  }
+  if (radar.efficiency >= 85 && avgSurvivalSec < 20) {
+    return {
+      styleTag: '极速轻装流',
+      styleSummary: `算法耗时极低（${avgExecutionMs.toFixed(2)}ms），但生存与交战转化仍有较大提升空间。`,
     };
   }
   return {
@@ -276,7 +294,7 @@ export function computeLeaderboard(
       evasionRaw: evasionEfficiency * 1.2 + avgSurvivalSec * 0.45,
       ricochetRaw: hasRicochetData
         ? ricochetRate * 60 + (acc.totalRicochetHits / acc.matches) * 25
-        : accuracy * 80 + (1 - Math.min(1, blockedRatio)) * 20,
+        : accuracy * 100,
       strategyRaw: hasStrategyData
         ? avgControl * 3 + avgRepairs * 2.5 + avgDistance / 3000
         : avgDistance / 1800 + (acc.totalClutchKills / acc.matches) * 3 + (1 - Math.min(1, blockedRatio)),
@@ -325,7 +343,7 @@ export function computeLeaderboard(
         timeouts: r.timeouts,
         radar,
       };
-      const style = deriveStyle(base, hasStrategyData);
+      const style = deriveStyle(base, hasStrategyData, hasRicochetData);
       return { ...base, ...style };
     })
     .sort((a, b) => b.elo - a.elo || b.winRate - a.winRate);

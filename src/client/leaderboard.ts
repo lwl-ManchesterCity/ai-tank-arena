@@ -130,7 +130,7 @@ export class LeaderboardView {
             <table class="lb-table">
               <thead>
                 <tr>
-                  <th>排名</th><th>模型</th><th>Elo</th><th>胜率</th><th>场均存活</th><th>场均伤害</th><th>自伤/场</th><th>避弹效率</th><th>风格标签</th>
+                  <th>排名</th><th>模型</th><th title="动态实力天梯分（起步 1500 分）：击败强敌加分多，输给弱敌扣分多，适合跨对手组合对比">天梯分 (Elo) ⓘ</th><th>胜率</th><th>场均存活</th><th>场均伤害</th><th>自伤/场</th><th>避弹效率</th><th>风格标签</th>
                 </tr>
               </thead>
               <tbody>
