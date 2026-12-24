@@ -26,11 +26,50 @@ interface TrackMotion {
   angle: number;
   leftPhase: number;
   rightPhase: number;
+  lastMarkX: number;
+  lastMarkY: number;
+}
+
+interface TrackMark {
+  x: number;
+  y: number;
+  angle: number;
+  bornAt: number;
+}
+
+interface SparkParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  bornAt: number;
+  lifeMs: number;
+}
+
+interface SmokeParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  bornAt: number;
+  lifeMs: number;
+  dark: boolean;
 }
 
 export class BattleRenderer {
   private readonly context: CanvasRenderingContext2D;
   private readonly trackMotion = new Map<string, TrackMotion>();
+  private readonly trackMarks: TrackMark[] = [];
+  private readonly sparks: SparkParticle[] = [];
+  private readonly smokes: SmokeParticle[] = [];
+  private readonly seenBounces = new Set<string>();
+  private readonly seenKills = new Set<string>();
+  private floorCache?: HTMLCanvasElement;
+  private floorCacheSize = '';
+  private lastMatchKey = '';
+  private lastDrawMs = 0;
+  private lastWreckSmokeMs = 0;
   showBulletTrails = true;
   showTacticalOverlay = false;
 
@@ -65,14 +104,28 @@ export class BattleRenderer {
         break;
       }
     }
+    const now = performance.now();
+    const dt = this.lastDrawMs ? Math.min(0.05, (now - this.lastDrawMs) / 1000) : 0.016;
+    this.lastDrawMs = now;
+    const matchKey = `${state.seed}-${state.mode}-${state.ruleset}`;
+    if (matchKey !== this.lastMatchKey || state.tick === 0) {
+      this.lastMatchKey = matchKey;
+      this.trackMarks.length = 0;
+      this.sparks.length = 0;
+      this.smokes.length = 0;
+      this.seenBounces.clear();
+      this.seenKills.clear();
+    }
+
     ctx.save();
     if (shakeX !== 0 || shakeY !== 0) ctx.translate(shakeX, shakeY);
     this.drawMap(state);
-    this.drawStrategy(state);
+    this.updateAndDrawTrackMarks(now);
+    this.drawStrategy(state, now);
     for (const obstacle of state.obstacles) this.drawObstacleShadow(obstacle);
     for (const obstacle of state.obstacles) this.drawObstacle(obstacle);
     if (this.showTacticalOverlay) this.drawTacticalOverlay(state);
-    this.drawBounceEffects(state);
+    this.drawBounceEffects(state, now, dt);
     this.drawHitMarkers(state);
     const ownerColors = new Map(state.tanks.map((tank) => [tank.id, tank.color]));
     const aliveTanks = state.tanks.filter((tank) => tank.alive);
@@ -81,34 +134,112 @@ export class BattleRenderer {
       this.drawBullet(bullet, ownerColors.get(bullet.ownerId), threat);
     }
     const orderedTanks = [...state.tanks].sort((a, b) => Number(a.alive) - Number(b.alive) || a.y - b.y);
-    for (const tank of orderedTanks) this.drawTank(state, tank);
-    this.drawExplosions(state);
+    for (const tank of orderedTanks) this.drawTank(state, tank, now);
+    this.drawExplosions(state, now);
+    this.updateAndDrawSmoke(state, now, dt);
     this.drawFloatingTexts(state);
     ctx.restore();
   }
 
-  private drawMap(state: PublicState): void {
-    const ctx = this.context;
-    ctx.fillStyle = '#e9e9eb';
-    ctx.fillRect(0, 0, state.width, state.height);
+  private ensureFloorCache(width: number, height: number): HTMLCanvasElement {
+    const key = `${width}x${height}`;
+    if (this.floorCache && this.floorCacheSize === key) return this.floorCache;
+    const off = document.createElement('canvas');
+    off.width = width;
+    off.height = height;
+    const ctx = off.getContext('2d')!;
+    const tile = 80;
 
-    // Subtle tactical grid aligned to arena center for spatial depth without visual clutter.
-    ctx.strokeStyle = 'rgba(36, 42, 54, 0.038)';
+    // Alternating industrial concrete/metal tiles with subtle top-left bevel sheen.
+    for (let tx = 0; tx < width; tx += tile) {
+      for (let ty = 0; ty < height; ty += tile) {
+        const alt = ((tx / tile + ty / tile) & 1) === 0;
+        ctx.fillStyle = alt ? '#eef0f4' : '#e6e9ef';
+        ctx.fillRect(tx, ty, tile, tile);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
+        ctx.fillRect(tx + 1, ty + 1, tile - 2, 1);
+        ctx.fillRect(tx + 1, ty + 1, 1, tile - 2);
+      }
+    }
+
+    // 80px primary tile seams.
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let x = 40; x < state.width; x += 40) {
+    for (let x = tile; x < width; x += tile) {
       ctx.moveTo(x, 8);
-      ctx.lineTo(x, state.height - 8);
+      ctx.lineTo(x, height - 8);
     }
-    for (let y = 40; y < state.height; y += 40) {
+    for (let y = tile; y < height; y += tile) {
       ctx.moveTo(8, y);
-      ctx.lineTo(state.width - 8, y);
+      ctx.lineTo(width - 8, y);
     }
     ctx.stroke();
 
+    // Crosshair anchor marks at 80px intersections.
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.25)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (let x = tile; x < width; x += tile) {
+      for (let y = tile; y < height; y += tile) {
+        ctx.moveTo(x - 3.2, y); ctx.lineTo(x + 3.2, y);
+        ctx.moveTo(x, y - 3.2); ctx.lineTo(x, y + 3.2);
+      }
+    }
+    ctx.stroke();
+
+    // Subtle corner sector stencils.
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.20)';
+    ctx.font = '700 10px ui-monospace, Menlo, monospace';
+    ctx.fillText('SEC-01 // NW', 20, 24);
+    ctx.textAlign = 'right';
+    ctx.fillText('SEC-02 // NE', width - 20, 24);
+    ctx.textAlign = 'left';
+    ctx.fillText('SEC-03 // SW', 20, height - 16);
+    ctx.textAlign = 'right';
+    ctx.fillText('SEC-04 // SE', width - 20, height - 16);
+
+    // Subtle radial vignette for depth & center focus.
+    const vig = ctx.createRadialGradient(width / 2, height / 2, height * 0.28, width / 2, height / 2, width * 0.65);
+    vig.addColorStop(0, 'rgba(15, 23, 36, 0)');
+    vig.addColorStop(1, 'rgba(15, 23, 36, 0.13)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+
+    // Arena outer steel frame.
     ctx.strokeStyle = '#262930';
     ctx.lineWidth = 8;
-    ctx.strokeRect(4, 4, state.width - 8, state.height - 8);
+    ctx.strokeRect(4, 4, width - 8, height - 8);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(7.5, 7.5, width - 15, height - 15);
+
+    this.floorCache = off;
+    this.floorCacheSize = key;
+    return off;
+  }
+
+  private drawMap(state: PublicState): void {
+    const cache = this.ensureFloorCache(state.width, state.height);
+    this.context.drawImage(cache, 0, 0);
+  }
+
+  private updateAndDrawTrackMarks(now: number): void {
+    const ctx = this.context;
+    const maxAgeMs = 4200;
+    while (this.trackMarks.length && now - this.trackMarks[0].bornAt > maxAgeMs) {
+      this.trackMarks.shift();
+    }
+    for (const mark of this.trackMarks) {
+      const alpha = 0.14 * (1 - (now - mark.bornAt) / maxAgeMs);
+      if (alpha <= 0.005) continue;
+      ctx.save();
+      ctx.translate(mark.x, mark.y);
+      ctx.rotate(mark.angle);
+      ctx.fillStyle = `rgba(38, 44, 54, ${alpha.toFixed(3)})`;
+      ctx.fillRect(-2.4, -1.5, 4.8, 3);
+      ctx.restore();
+    }
   }
 
   private drawObstacleShadow(obstacle: PublicState['obstacles'][number]): void {
@@ -127,64 +258,140 @@ export class BattleRenderer {
     ctx.fillRect(obstacle.x, obstacle.y, Math.min(1.5, obstacle.width), obstacle.height);
   }
 
-  private drawStrategy(state: PublicState): void {
+  private drawStrategy(state: PublicState, now: number): void {
     if (!state.strategy) return;
     const ctx = this.context;
     const zone = state.strategy.controlZone;
     const holder = state.tanks.find((tank) => tank.id === zone.holderId);
     const color = zone.contested ? '#b67b2d' : holder?.color ?? '#677e9c';
     ctx.save();
-    ctx.fillStyle = `${color}18`;
-    ctx.strokeStyle = color;
+
+    // Recessed tactical capture pad with subtle diagonal hatching.
+    ctx.fillStyle = `${color}16`;
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, 0, TAU); ctx.fill();
+
+    ctx.save();
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius - 3, 0, TAU); ctx.clip();
+    ctx.strokeStyle = `${color}22`;
+    ctx.lineWidth = 1.4;
+    for (let d = -zone.radius * 2; d < zone.radius * 2; d += 10) {
+      ctx.beginPath();
+      ctx.moveTo(zone.x + d - 20, zone.y - zone.radius);
+      ctx.lineTo(zone.x + d + 20, zone.y + zone.radius);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = `${color}48`;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius * 0.52, 0, TAU); ctx.stroke();
+
+    ctx.strokeStyle = `${color}aa`;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 4]);
-    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, 0, TAU); ctx.stroke();
     ctx.setLineDash([]);
+
     if (zone.progressTicks > 0) {
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, -Math.PI / 2, -Math.PI / 2 + TAU * zone.progressTicks / zone.ticksPerPoint); ctx.stroke();
+      const endAngle = -Math.PI / 2 + TAU * zone.progressTicks / zone.ticksPerPoint;
+      ctx.strokeStyle = `${color}38`;
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, -Math.PI / 2, endAngle); ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.radius, -Math.PI / 2, endAngle); ctx.stroke();
     }
+
     ctx.textAlign = 'center';
-    ctx.font = '600 12px system-ui, sans-serif';
-    ctx.fillStyle = '#50617a';
-    ctx.fillText(zone.contested ? '争夺中' : holder ? `${holder.name} 占领` : '控制区', zone.x, zone.y - zone.radius - 8);
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.fillStyle = '#475569';
+    ctx.fillText(zone.contested ? '争夺中' : holder ? `${holder.name} 占领` : '控制区', zone.x, zone.y - zone.radius - 9);
+
+    const pulse = (now * 0.0007) % 1;
     for (const pack of state.strategy.repairPacks) {
-      ctx.strokeStyle = pack.available ? '#228568' : '#8fa39e';
-      ctx.lineWidth = 1;
+      if (pack.available) {
+        ctx.strokeStyle = `rgba(16, 185, 129, ${(0.34 * (1 - pulse)).toFixed(3)})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(pack.x, pack.y, 18 + pulse * 14, 0, TAU); ctx.stroke();
+      }
+      ctx.fillStyle = pack.available ? 'rgba(16, 185, 129, 0.06)' : 'rgba(15, 23, 36, 0.035)';
+      ctx.beginPath(); ctx.arc(pack.x, pack.y, pack.radius, 0, TAU); ctx.fill();
+      ctx.strokeStyle = pack.available ? 'rgba(34, 133, 104, 0.5)' : '#94a3b8';
+      ctx.lineWidth = 1.2;
       ctx.setLineDash(pack.available ? [] : [3, 4]);
       ctx.beginPath(); ctx.arc(pack.x, pack.y, pack.radius, 0, TAU); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = pack.available ? '#e6f5ed' : '#e0e5e3';
-      roundedRect(ctx, pack.x - 9, pack.y - 9, 18, 18, 4); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = pack.available ? '#228568' : '#8fa39e';
-      ctx.fillRect(pack.x - 5, pack.y - 1.5, 10, 3);
-      ctx.fillRect(pack.x - 1.5, pack.y - 5, 3, 10);
+
+      ctx.fillStyle = pack.available ? '#ffffff' : '#e2e8f0';
+      ctx.strokeStyle = pack.available ? '#10b981' : '#94a3b8';
+      ctx.lineWidth = 1.3;
+      roundedRect(ctx, pack.x - 10, pack.y - 10, 20, 20, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = pack.available ? '#10b981' : '#94a3b8';
+      ctx.fillRect(pack.x - 5.2, pack.y - 1.6, 10.4, 3.2);
+      ctx.fillRect(pack.x - 1.6, pack.y - 5.2, 3.2, 10.4);
       if (!pack.available && pack.nextSpawnTick !== null) {
-        ctx.font = '500 10px system-ui, sans-serif';
+        ctx.font = '600 10px ui-monospace, Menlo, monospace';
+        ctx.fillStyle = '#64748b';
         ctx.fillText(`${Math.max(0, Math.ceil((pack.nextSpawnTick - state.tick) / TICK_RATE))}s`, pack.x, pack.y + pack.radius + 13);
       }
     }
     ctx.restore();
   }
 
-  private drawBounceEffects(state: PublicState): void {
+  private drawBounceEffects(state: PublicState, now: number, dt: number): void {
     const ctx = this.context;
-    ctx.save();
-    ctx.strokeStyle = '#b98037';
-    ctx.lineWidth = 1.5;
+    // Spawn metallic spark particles once per bounce contact.
     for (const effect of state.bounceEffects ?? []) {
       const age = state.tick - effect.tick;
       if (age < 0 || age > BOUNCE_EFFECT_TICKS) continue;
-      ctx.globalAlpha = 0.75 * (1 - age / (BOUNCE_EFFECT_TICKS + 1));
-      const size = 3 + age * 0.4;
+      const key = `${effect.tick}:${Math.round(effect.x)}:${Math.round(effect.y)}`;
+      if (!this.seenBounces.has(key)) {
+        this.seenBounces.add(key);
+        if (this.seenBounces.size > 400) this.seenBounces.clear();
+        const seed = hashSeed(key);
+        for (let i = 0; i < 5; i++) {
+          const ang = ((seed + i * 73) % 360) * Math.PI / 180;
+          const spd = 48 + Math.abs((seed + i * 31) % 85);
+          this.sparks.push({
+            x: effect.x,
+            y: effect.y,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            bornAt: now,
+            lifeMs: 220 + (i % 3) * 55,
+          });
+        }
+        if (this.sparks.length > 160) this.sparks.splice(0, this.sparks.length - 160);
+      }
+    }
+
+    // Update & render metallic sparks.
+    ctx.save();
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const sp = this.sparks[i];
+      const elapsed = now - sp.bornAt;
+      if (elapsed >= sp.lifeMs) {
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vx *= 0.91;
+      sp.vy *= 0.91;
+      const alpha = 1 - elapsed / sp.lifeMs;
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      if (effect.flipX) {
-        ctx.moveTo(effect.x, effect.y - size); ctx.lineTo(effect.x, effect.y + size);
-      }
-      if (effect.flipY) {
-        ctx.moveTo(effect.x - size, effect.y); ctx.lineTo(effect.x + size, effect.y);
-      }
+      ctx.moveTo(sp.x, sp.y);
+      ctx.lineTo(sp.x - sp.vx * 0.032, sp.y - sp.vy * 0.032);
       ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 1.15, 0, TAU);
+      ctx.fill();
     }
     ctx.restore();
   }
@@ -291,10 +498,12 @@ export class BattleRenderer {
     ctx.restore();
   }
 
-  private updateTrackMotion(tank: TankState): TrackMotion {
+  private updateTrackMotion(tank: TankState, now: number): TrackMotion {
     const prev = this.trackMotion.get(tank.id);
     if (!prev || Math.hypot(tank.x - prev.x, tank.y - prev.y) > 48) {
-      const fresh: TrackMotion = { x: tank.x, y: tank.y, angle: tank.angle, leftPhase: 0, rightPhase: 0 };
+      const fresh: TrackMotion = {
+        x: tank.x, y: tank.y, angle: tank.angle, leftPhase: 0, rightPhase: 0, lastMarkX: tank.x, lastMarkY: tank.y,
+      };
       this.trackMotion.set(tank.id, fresh);
       return fresh;
     }
@@ -308,16 +517,30 @@ export class BattleRenderer {
     prev.x = tank.x;
     prev.y = tank.y;
     prev.angle = tank.angle;
+
+    if (Math.hypot(tank.x - prev.lastMarkX, tank.y - prev.lastMarkY) >= 8) {
+      prev.lastMarkX = tank.x;
+      prev.lastMarkY = tank.y;
+      const perpX = -Math.sin(tank.angle) * 12.2;
+      const perpY = Math.cos(tank.angle) * 12.2;
+      const backX = -Math.cos(tank.angle) * 9;
+      const backY = -Math.sin(tank.angle) * 9;
+      this.trackMarks.push(
+        { x: tank.x + backX + perpX, y: tank.y + backY + perpY, angle: tank.angle, bornAt: now },
+        { x: tank.x + backX - perpX, y: tank.y + backY - perpY, angle: tank.angle, bornAt: now },
+      );
+      if (this.trackMarks.length > 260) this.trackMarks.splice(0, this.trackMarks.length - 260);
+    }
     return prev;
   }
 
-  private drawTank(state: PublicState, tank: TankState): void {
+  private drawTank(state: PublicState, tank: TankState, now: number): void {
     const ctx = this.context;
     if (!tank.alive) {
       this.drawWreck(tank);
       return;
     }
-    const motion = this.updateTrackMotion(tank);
+    const motion = this.updateTrackMotion(tank, now);
     // Smooth barrel recoil immediately after firing based on remaining cooldown.
     const recoilWindow = 0.2;
     const sinceShot = FIRE_COOLDOWN - tank.cooldown;
@@ -642,35 +865,89 @@ export class BattleRenderer {
     }
   }
 
-  private drawExplosions(state: PublicState): void {
+  private drawExplosions(state: PublicState, now: number): void {
     const ctx = this.context;
     for (const event of state.events) {
       const age = state.tick - event.tick;
-      if (event.type !== 'kill' || age < 0 || age > 10) continue;
+      if (event.type !== 'kill' || age < 0 || age > 14) continue;
       const victim = state.tanks.find((tank) => event.message.endsWith(tank.name));
       if (!victim) continue;
-      const progress = age / 10;
+      const key = `${event.tick}:${victim.id}`;
+      if (!this.seenKills.has(key)) {
+        this.seenKills.add(key);
+        for (let i = 0; i < 9; i++) {
+          const ang = (i / 9) * TAU + (i % 2) * 0.2;
+          const spd = 22 + (i % 4) * 14;
+          this.smokes.push({
+            x: victim.x,
+            y: victim.y,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            r: 5 + (i % 3) * 2.5,
+            bornAt: now,
+            lifeMs: 850 + (i % 3) * 220,
+            dark: true,
+          });
+        }
+      }
+      const progress = age / 14;
       ctx.save();
-      ctx.globalAlpha = (1 - progress) * 0.8;
-      if (age < 4) {
-        const glow = ctx.createRadialGradient(victim.x, victim.y, 2, victim.x, victim.y, 22 + progress * 22);
-        glow.addColorStop(0, '#fff4c9');
-        glow.addColorStop(0.35, '#e8b265aa');
-        glow.addColorStop(1, '#d59b5500');
+      ctx.globalAlpha = (1 - progress) * 0.88;
+      if (age < 6) {
+        const fp = age / 6;
+        const glow = ctx.createRadialGradient(victim.x, victim.y, 2, victim.x, victim.y, 20 + fp * 26);
+        glow.addColorStop(0, '#fff9db');
+        glow.addColorStop(0.4, '#f59e0bcc');
+        glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
         ctx.fillStyle = glow;
-        ctx.beginPath(); ctx.arc(victim.x, victim.y, 22 + progress * 22, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(victim.x, victim.y, 20 + fp * 26, 0, TAU); ctx.fill();
       }
-      ctx.strokeStyle = '#9ba2a8';
-      ctx.lineWidth = 1.5 * (1 - progress);
-      ctx.beginPath(); ctx.arc(victim.x, victim.y, 14 + progress * 35, 0, TAU); ctx.stroke();
-      ctx.fillStyle = '#7f878e';
-      for (let index = 0; index < 7; index++) {
-        const angle = index * TAU / 7;
-        const distance = 10 + progress * 38;
-        ctx.fillRect(victim.x + Math.cos(angle) * distance - 1.5, victim.y + Math.sin(angle) * distance - 1.5, 3, 3);
-      }
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2.2 * (1 - progress);
+      ctx.beginPath(); ctx.arc(victim.x, victim.y, 12 + progress * 42, 0, TAU); ctx.stroke();
       ctx.restore();
     }
+  }
+
+  private updateAndDrawSmoke(state: PublicState, now: number, dt: number): void {
+    // Emit gentle smoldering smoke wisps from destroyed tank wrecks.
+    if (state.status === 'running' && now - this.lastWreckSmokeMs > 300) {
+      this.lastWreckSmokeMs = now;
+      for (const tank of state.tanks) {
+        if (tank.alive) continue;
+        this.smokes.push({
+          x: tank.x + (Math.random() - 0.5) * 6,
+          y: tank.y + (Math.random() - 0.5) * 6,
+          vx: 7 + Math.random() * 7,
+          vy: -15 - Math.random() * 9,
+          r: 3.2 + Math.random() * 2,
+          bornAt: now,
+          lifeMs: 1400,
+          dark: false,
+        });
+      }
+      if (this.smokes.length > 90) this.smokes.splice(0, this.smokes.length - 90);
+    }
+
+    const ctx = this.context;
+    ctx.save();
+    for (let i = this.smokes.length - 1; i >= 0; i--) {
+      const s = this.smokes[i];
+      const elapsed = now - s.bornAt;
+      if (elapsed >= s.lifeMs) {
+        this.smokes.splice(i, 1);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.r += dt * (s.dark ? 13 : 5.5);
+      const alpha = (1 - elapsed / s.lifeMs) * (s.dark ? 0.34 : 0.20);
+      ctx.fillStyle = s.dark ? `rgba(55, 62, 74, ${alpha.toFixed(3)})` : `rgba(110, 118, 130, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private drawFloatingTexts(state: PublicState): void {

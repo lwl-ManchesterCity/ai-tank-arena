@@ -3,7 +3,7 @@
 交接日期：2026-12-23  
 交接方向：Codex → Antigravity / Gemini  
 项目负责人：用户  
-当前已发布版本：v2.4（npm 版本 `2.4.0`）
+当前已发布版本：v2.5（npm 版本 `2.5.0`）
 
 ## 1. 项目定位与用户意图
 
@@ -318,3 +318,9 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 - 实现浏览器端原生 Web Worker 算法沙箱（`src/client/browser-pool.ts`、`src/client/bot-sources.ts`）与纯前端实时引擎控制器（`src/client/browser-arena.ts`），复用同一套 `MatchEngine`。
 - GitHub Pages（`npm run build:pages`）升级为真·在线实时可玩竞技场：零后端即可自由选 8 个模型开四车混战 / 1v1、切标准/战略、开战术透视、查看赛后报告与 `localStorage` 本地历史复盘。
 - 移除旧版 ~3 MB 静态录播文件（`public/showcase/replays/`、`replay-player.ts`、`replay.ts`），仅保留 `public/showcase/leaderboard.json`（由 `npm run export:showcase` 毫秒级生成）。
+
+## 13. v2.5 迭代记录（Antigravity / Gemini 更新，2026-12-24）
+
+- 升级战场渲染细节（`src/client/renderer.ts`）：离屏缓存 `80×80` 交替明暗工业战术地砖（含倒角高光、十字锚点、四角 `SEC` 标线与微暗角）、斜纹战略占领坪与发光进度弧、修复包嵌入式补给槽与脉冲波纹、渐隐双条履带压痕、反弹金属火星、爆炸冲击波烟尘团与残骸残烟；钢墙保持克制的深炭灰主调与投影微高光。
+- 提交新版 GLM 战略算法（`bots/glm4/bot.js`，SHA-256 `3ef2caaf3220`）并精简赛后报告页面。
+- 保留 `bots/claude/` 与各模型本地备份未提交。
