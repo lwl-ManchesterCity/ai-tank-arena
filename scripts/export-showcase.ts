@@ -13,21 +13,19 @@ function main(): void {
   const outDir = resolve(process.cwd(), 'public/showcase');
   mkdirSync(outDir, { recursive: true });
 
-  const ranking280 = readJsonl('results/ranking-7models-1701-1702.jsonl');
-  const gemini50 = readJsonl('results/gemini-gpt-minimax-glm-standard-1801-1850.jsonl');
-  const allOfficial = [...ranking280, ...gemini50];
+  const latest140 = readJsonl('results/ranking-8models-v2.5.jsonl');
 
   const datasets = [
-    computeLeaderboard(allOfficial, {
-      id: 'all-official',
-      label: '全部官方赛报 · 330 场',
-      description: '基于 330 场归档官方评测（标准模式），使用动态天梯分 (Elo) 跨对手组合统一计算 8 个模型的综合实力与六维画像。',
+    computeLeaderboard(latest140, {
+      id: 'v25-8models',
+      label: '最新八模型统一赛 · 140 场',
+      description: '基于 v2.5 最新 8 模型全组合统一评测（70 组对手 × 2 种子轮换，每模型均赛 70 场），含真实反弹命中与动态天梯分 (Elo) 画像。',
     }),
   ];
 
   const leaderboardPath = resolve(outDir, 'leaderboard.json');
   writeFileSync(leaderboardPath, JSON.stringify({ generatedAt: new Date().toISOString(), datasets }, null, 2));
-  console.log(`Exported leaderboard: ${leaderboardPath} (${allOfficial.length} matches)`);
+  console.log(`Exported leaderboard: ${leaderboardPath} (${latest140.length} matches)`);
 }
 
 main();

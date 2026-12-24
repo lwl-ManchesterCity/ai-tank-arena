@@ -324,3 +324,6 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 - 升级战场渲染细节（`src/client/renderer.ts`）：离屏缓存 `80×80` 交替明暗工业战术地砖（含倒角高光、十字锚点、四角 `SEC` 标线与微暗角）、斜纹战略占领坪与发光进度弧、修复包嵌入式补给槽与脉冲波纹、渐隐双条履带压痕、反弹金属火星、爆炸冲击波烟尘团与残骸残烟；钢墙保持克制的深炭灰主调与投影微高光。
 - 提交新版 GLM 战略算法（`bots/glm4/bot.js`，SHA-256 `3ef2caaf3220`）并精简赛后报告页面。
 - 保留 `bots/claude/` 与各模型本地备份未提交。
+
+- 扩展 `scripts/validate-bots.ts` 覆盖 `BOT_CATALOG` 中全部 8 个已注册模型的标准与战略双模式校验。
+- 使用最新 8 模型运行 140 场全组合统一标准赛程（归档 `results/ranking-8models-v2.5.jsonl`），刷新 `public/showcase/leaderboard.json`（Qwen 1717、GPT 1682、GLM 1613、Gemini 1613 位列前四）并更新 README 的 v2.5 实战与天梯新截图。
