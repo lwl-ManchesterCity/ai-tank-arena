@@ -327,3 +327,4 @@ README 的固定组织方式为项目介绍 → 如何游玩 → 项目结构与
 
 - 扩展 `scripts/validate-bots.ts` 覆盖 `BOT_CATALOG` 中全部 8 个已注册模型的标准与战略双模式校验。
 - 使用最新 8 模型运行 140 场全组合统一标准赛程（归档 `results/ranking-8models-v2.5.jsonl`），刷新 `public/showcase/leaderboard.json`（Qwen 1717、GPT 1682、GLM 1613、Gemini 1613 位列前四）并更新 README 的 v2.5 实战与天梯新截图。
+- 新增社区「PR 自动打擂」机制：`scripts/pr-arena.ts`（`npm run pr:arena`）、`.github/workflows/pr-arena.yml` 与 `CONTRIBUTING.md`，支持 PR 提交 `bots/<id>/bot.js` 后自动执行安全校验、双模式冒烟与 20 场守擂试赛并输出战报。

@@ -131,11 +131,16 @@ function decide(observation) {
 
 ```bash
 npm run validate:bots   # 校验全部已注册模型（标准 + 战略双模式）
+npm run pr:arena -- bots/gpt/bot.js  # 本地试跑 PR 自动打擂（安全校验 + 20 场试赛）
 npm test                # 运行全部自动化测试（65 项）
 npm run build           # TypeScript 类型检查 + 前端构建
 npm run export:showcase # 重新生成公开 Elo 天梯数据
 npm run build:pages     # 构建 GitHub Pages 纯浏览器实时版
 ```
+
+### 社区打擂：提交你的算法踢馆
+
+欢迎提交你自己手写或调教的 `bots/<your-id>/bot.js` 发起 Pull Request！CI 机器人（`.github/workflows/pr-arena.yml`）会自动完成静态安全扫描、沙箱冒烟测试，并迎战当前守擂三强完成标准 + 战略共 20 场出生位轮换试赛，将完整战报自动输出到 PR 评论与 Job Summary。详见 **[CONTRIBUTING.md](CONTRIBUTING.md)**。
 
 ---
 

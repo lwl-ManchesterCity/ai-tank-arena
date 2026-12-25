@@ -1,0 +1,107 @@
+name: PR Auto-Arena
+
+on:
+  pull_request:
+    branches: ['main']
+    paths:
+      - 'bots/**/bot.js'
+      - 'src/**'
+      - 'scripts/pr-arena.ts'
+      - '.github/workflows/pr-arena.yml'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-arena-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  arena:
+    name: 安全校验与自动打擂
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Validate built-in bots
+        run: |
+          npm run typecheck
+          npm run validate:bots
+
+      - name: Detect modified or added challenger bots
+        id: changed
+        run: |
+          BASE_REF="origin/${{ github.base_ref }}"
+          CHANGED=$(git diff --name-only --diff-filter=AM "$BASE_REF...HEAD" -- 'bots/*/bot.js' | paste -sd ',' -)
+          echo "files=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Detected challenger files: ${CHANGED:-<none>}"
+
+      - name: Run PR Auto-Arena trial matches
+        id: trial
+        if: steps.changed.outputs.files != ''
+        continue-on-error: true
+        run: |
+          npm run pr:arena -- --files "${{ steps.changed.outputs.files }}" --out pr-arena-report.md
+
+      - name: Write report to Job Summary
+        if: steps.changed.outputs.files != '' && hashFiles('pr-arena-report.md') != ''
+        run: |
+          cat pr-arena-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update PR battle report comment
+        if: steps.changed.outputs.files != '' && hashFiles('pr-arena-report.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const body = fs.readFileSync('pr-arena-report.md', 'utf8');
+            const marker = '<!-- tank-arena-pr-report -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            try {
+              const comments = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.data.find((c) => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body,
+                });
+              }
+            } catch (err) {
+              // Fork PRs receive a read-only GITHUB_TOKEN; full report is still visible in Job Summary.
+              core.notice(`跳过 PR 评论写入（可能是 Fork PR 只读权限），完整战报已输出至 Job Summary：${err.message}`);
+            }
+
+      - name: Fail job if challenger check failed
+        if: steps.trial.outcome == 'failure'
+        run: |
+          echo "Challenger bot failed static security check, smoke test, or produced errors/invalid actions."
+          exit 1

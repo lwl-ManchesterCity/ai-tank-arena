@@ -18,7 +18,8 @@
     "battle:1v1": "tsx scripts/battle.ts --mode duel",
     "battle:repeat": "tsx scripts/battle.ts --repeat 3",
     "typecheck": "tsc --noEmit",
-    "validate:bots": "tsx scripts/validate-bots.ts"
+    "validate:bots": "tsx scripts/validate-bots.ts",
+    "pr:arena": "tsx scripts/pr-arena.ts"
   },
   "dependencies": {
     "acorn": "^8.19.0",
